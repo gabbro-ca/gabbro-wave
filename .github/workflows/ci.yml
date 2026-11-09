@@ -1,0 +1,187 @@
+# ci for gabbro-wave: the core's gates, at the core pin.
+#
+# Written by Aaron Girard, Center for Wave Phenomena,
+# Colorado School of Mines, November 2026.
+#
+# Copyright 2026 The gabbro authors
+#
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The gabbro authors
+# Provenance: original work.
+
+## ADR 0014: the core repo is the tooling's single home. this
+## workflow checks out the core at the pin meta/CORE_PIN names, into
+## build-core/ (a prefix both gates skip), and runs the core's policy
+## gates against this tree through their --root argument. no script
+## here is a copy of a core script. the pin is one line, the tag and
+## the sha it resolves to (c04): every job checks out the sha, prints
+## it, and runs make core-pin, which fails naming both shas when the
+## tag resolves elsewhere. gabbro-passive's ci.yml is the pattern;
+## this one carries its gates and its sign-off check, and none of its
+## build, example or card jobs, since nothing is built here yet.
+##
+## the core is private, so the cross-repo checkout needs a read
+## token: the CORE_READ_TOKEN secret (a fine-grained PAT with
+## contents:read on gabbro-ca/gabbro). the fallback to github.token
+## works only if the core repo is made readable to this repo's
+## actions, or once the core is public.
+##
+## where the jobs run (the 2026-10-10 review, G4; the rule the core
+## and gabbro-passive follow): a pull request runs on github's
+## ubuntu-latest once the repository is public, so a stranger's fork
+## never runs its code on the project's own machines; while the
+## repository is private, and on every push, the jobs run
+## self-hosted. the expression on each runs-on is
+##   github.event_name == 'pull_request' && !github.event.repository.private
+## picking 'ubuntu-latest', else the self-hosted labels. a fork's pull
+## request has no secrets, so the fallback below reads the core only
+## once the core is public too. ubuntu-latest carries cc, make, git
+## and python3, all the jobs here assume of a runner.
+##
+## the self-hosted jobs name ubuntu24, agirard-gpu's label, to stay
+## off wendian's login node, as the core's and the passive sibling's do.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  policy-gates:
+    name: policy gates at the core pin
+    runs-on: ${{ github.event_name == 'pull_request' && !github.event.repository.private && 'ubuntu-latest' || fromJSON('["self-hosted","Linux","ubuntu24"]') }}
+    steps:
+      ## full history: the header gate dates each file from this
+      ## tree's git log, and a shallow checkout would shift every
+      ## month to today's.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: read the core pin
+        id: pin
+        run: |
+          read -r tag sha < meta/CORE_PIN
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      ## full history: make core-pin reads the pin's tag, which the
+      ## checkout fetches only at depth 0.
+      - name: check out the core at the pin
+        uses: actions/checkout@v5
+        with:
+          repository: gabbro-ca/gabbro
+          ref: ${{ steps.pin.outputs.sha }}
+          path: build-core
+          fetch-depth: 0
+          token: ${{ secrets.CORE_READ_TOKEN || github.token }}
+
+      ## the sha the checkout got, in the log of every job, and the tag
+      ## held to it: a moved tag, or a checkout elsewhere, fails here
+      ## naming both shas (the 2026-09-26 review, c04).
+      - name: the core the gates ran at
+        run: |
+          git -C build-core rev-parse HEAD
+          make core-pin
+
+      ## a venv for this job (ruling 10, c05), holding the pinned reuse
+      ## the licence gate below runs; the core's gates are stdlib only
+      ## and run in it unchanged.
+      - name: a fresh venv for this job, with reuse
+        run: |
+          python3 -m venv --clear build-venv
+          build-venv/bin/python -m pip install --quiet --disable-pip-version-check 'reuse[charset-normalizer]==6.2.0'
+          echo "$PWD/build-venv/bin" >> "$GITHUB_PATH"
+
+      ## the core's gates as gabbro-passive runs them (ADR 0014: a
+      ## sibling cannot run stale gates): seven through the core
+      ## script's --root (c03), the licence gate on this tree's
+      ## pyproject.toml, then reuse lint.
+      - name: SPDX and provenance headers, the core's gate
+        run: python3 build-core/scripts/check_provenance.py --root .
+
+      - name: no m8r-shaped identifiers, the core's gate
+        run: python3 build-core/scripts/check_no_m8r.py --root .
+
+      - name: uniform file headers, months true to git, the core's gate
+        run: python3 build-core/scripts/stamp_headers.py --root . --check
+
+      - name: no hardcoded project name, the core's gate
+        run: python3 build-core/scripts/check_hardcoded_name.py --root .
+
+      - name: documentation coverage, the core's gate
+        run: python3 build-core/scripts/check_docs.py --root .
+
+      - name: vendored code matches its manifests, the core's gate
+        run: python3 build-core/scripts/check_third_party.py --root .
+
+      - name: header, tool.toml and PROVENANCE.md cite the same sources, the core's gate
+        run: python3 build-core/scripts/check_citations.py --root .
+
+      ## the core's gate 3 (the 2026-10-10 review, G19): no GPL-family
+      ## package in the dependency tree pyproject.toml declares. the
+      ## one dependency is the core, installed into the venv from the
+      ## checkout at the pin so the gate reads its tree, not skips it.
+      - name: no GPL-family package in the dependency tree, the core's gate
+        run: |
+          build-venv/bin/python -m pip install --quiet --disable-pip-version-check -c build-core/meta/ci-constraints.txt ./build-core
+          python3 build-core/scripts/check_licenses.py --self-test
+          python3 build-core/scripts/check_licenses.py --pyproject pyproject.toml
+
+      ## every file's licence and holder, by its own header or by
+      ## REUSE.toml, with the texts in LICENSES/: the core's gate 1.
+      - name: reuse lint, every file's licence on record
+        run: reuse lint
+
+  ## ruling 32 of the core's critic review of 2026-09-26: "merges need
+  ## a sign-off, and ci checks pushes too", and "never add Claude as a
+  ## user, author, or co-author". on a push to main and on a pull
+  ## request, every commit the event adds, merge commits included,
+  ## needs a Signed-off-by and may not name an AI assistant as its
+  ## author, its committer, or in a Co-Authored-By trailer; each
+  ## failing commit is named, and history before the event is not
+  ## read. the check is the core's scripts/check_commits.py at the pin.
+  dco:
+    name: DCO sign-off, and no AI assistant credited
+    runs-on: ${{ github.event_name == 'pull_request' && !github.event.repository.private && 'ubuntu-latest' || fromJSON('["self-hosted","Linux","ubuntu24"]') }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: read the core pin
+        id: pin
+        run: |
+          read -r tag sha < meta/CORE_PIN
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: check out the core at the pin
+        uses: actions/checkout@v5
+        with:
+          repository: gabbro-ca/gabbro
+          ref: ${{ steps.pin.outputs.sha }}
+          path: build-core
+          fetch-depth: 0
+          token: ${{ secrets.CORE_READ_TOKEN || github.token }}
+
+      - name: the core the check ran at
+        run: |
+          git -C build-core rev-parse HEAD
+          make core-pin
+
+      - name: the check fails an unsigned merge and a Co-Authored-By Claude
+        run: python3 build-core/scripts/check_commits.py --self-test
+
+      - name: every commit the event adds is signed off and credits no AI
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            python3 build-core/scripts/check_commits.py --pr \
+              "${{ github.event.pull_request.base.sha }}" \
+              "${{ github.event.pull_request.head.sha }}"
+          else
+            python3 build-core/scripts/check_commits.py --push \
+              "${{ github.event.before }}" "${{ github.sha }}" \
+              --default-branch "${{ github.event.repository.default_branch }}"
+          fi

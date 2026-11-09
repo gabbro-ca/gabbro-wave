@@ -1,0 +1,38 @@
+# the licence and copyright of every file that carries no header of its own, for the REUSE tool.
+#
+# Written by Aaron Girard, Center for Wave Phenomena,
+# Colorado School of Mines, November 2026.
+#
+# Copyright 2026 The gabbro authors
+#
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The gabbro authors
+# Provenance: original work.
+
+version = 1
+
+## the policy is the core's (README.md's licence section there, ADR
+## 0023, and ADR 0067 on ownership): code Apache-2.0, documentation
+## CC-BY-4.0, and a file derived from another work keeps that work's
+## licence and holder beside ours. a file's own header wins over this.
+
+## documentation: Markdown, under docs/ and at the root.
+[[annotations]]
+path = [
+    "docs/**",
+    "*.md",
+]
+SPDX-FileCopyrightText = "2026 The gabbro authors"
+SPDX-License-Identifier = "CC-BY-4.0"
+
+## project files with no room for a header: the legal notice, the
+## authors, the ignore list, and the core pin.
+[[annotations]]
+path = [
+    "NOTICE",
+    "AUTHORS",
+    ".gitignore",
+    "meta/CORE_PIN",
+]
+SPDX-FileCopyrightText = "2026 The gabbro authors"
+SPDX-License-Identifier = "Apache-2.0"

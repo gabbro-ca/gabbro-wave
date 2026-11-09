@@ -1,0 +1,41 @@
+# gabbro-wave packaging.
+#
+# Written by Aaron Girard, Center for Wave Phenomena,
+# Colorado School of Mines, November 2026.
+#
+# Copyright 2026 The gabbro authors
+#
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The gabbro authors
+# Provenance: original work.
+
+## the core dependency is a git pin at the sha meta/CORE_PIN names
+## beside its tag (ADR 0014; the sha, since a tag can move and a sha
+## cannot); it becomes a released wheel the day the core first
+## publishes. hatchling refuses a direct-url dependency unless told
+## to allow it, which [tool.hatch.metadata] does. the package is a
+## stub, the version and nothing else, until the first tool lands.
+
+[build-system]
+requires      = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name            = "gabbro-wave"
+version         = "0.0.0"
+description     = "Wave modelling for gabbro: finite-difference engines, acoustic first (a stub python package; nothing built yet)"
+readme          = "README.md"
+license         = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies    = [
+    "gabbro @ git+https://github.com/gabbro-ca/gabbro.git@8608a8f47e922f113153b01ef7bde90ec181c9c5",
+]
+
+[project.urls]
+Homepage = "https://github.com/gabbro-ca/gabbro-wave"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/gabbro_wave"]

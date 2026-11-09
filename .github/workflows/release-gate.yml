@@ -1,0 +1,38 @@
+# the release gate for gabbro-wave: what must not ship in a tag.
+#
+# Written by Aaron Girard, Center for Wave Phenomena,
+# Colorado School of Mines, November 2026.
+#
+# Copyright 2026 The gabbro authors
+#
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The gabbro authors
+# Provenance: original work.
+
+## the release gate, PLAN.md phase 10 (in the core repo), which ADR
+## 0070 extends to every repository of the family.
+##
+## tags only, and deliberately separate from ci.yml: this gate needs
+## no core checkout, no CORE_READ_TOKEN, and no build. only a
+## maintainer pushes a tag, so it never runs a stranger's code.
+##
+## CLAUDE.md is a private working aid for agent sessions; it is not
+## project documentation and must not ship.
+##
+## on ubuntu24, as ci.yml's jobs are, to stay off wendian's login node.
+
+name: release gate
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  no-temporary-files:
+    name: no temporary files in a tagged release
+    runs-on: [self-hosted, Linux, ubuntu24]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: CLAUDE.md is absent (PLAN sect. phase 10)
+        run: test ! -e CLAUDE.md
