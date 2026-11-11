@@ -26,17 +26,20 @@
 ## works only if the core repo is made readable to this repo's
 ## actions, or once the core is public.
 ##
-## where the jobs run (the 2026-10-10 review, G4; the rule the core
-## and gabbro-passive follow): a pull request runs on github's
-## ubuntu-latest once the repository is public, so a stranger's fork
-## never runs its code on the project's own machines; while the
-## repository is private, and on every push, the jobs run
-## self-hosted. the expression on each runs-on is
-##   github.event_name == 'pull_request' && !github.event.repository.private
-## picking 'ubuntu-latest', else the self-hosted labels. a fork's pull
-## request has no secrets, so the fallback below reads the core only
-## once the core is public too. ubuntu-latest carries cc, make, git
-## and python3, all the jobs here assume of a runner.
+## where the jobs run (the 2026-10-10 review, G4; the maintainer's
+## ruling of 2026-11-09, ci off his machines once public; the core's
+## ci.yml has the same rule). while the repository is private, every
+## job runs self-hosted, which bills no minutes; the day it is
+## public, every job moves to github's ubuntu-latest with no edit
+## here, so a stranger's fork never runs its code on the project's
+## own machines. the expression on each runs-on is
+##   (inputs.hosted || !github.event.repository.private)
+## picking 'ubuntu-latest', else the self-hosted labels. run by hand
+## with "hosted" ticked, this file takes the public configuration
+## while still private, to see it green before the day it is needed.
+## a fork's pull request has no secrets, so the fallback below reads
+## the core only once the core is public too. ubuntu-latest carries
+## cc, make, git and python3, all the jobs here assume of a runner.
 ##
 ## the self-hosted jobs name ubuntu24, agirard-gpu's label, to stay
 ## off wendian's login node, as the core's and the passive sibling's do.
@@ -48,11 +51,19 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  ## by hand: "hosted" runs every job on github's runners, as they
+  ## will run once the repository is public.
+  workflow_dispatch:
+    inputs:
+      hosted:
+        description: every job on github's runners, as once public
+        type: boolean
+        default: false
 
 jobs:
   policy-gates:
     name: policy gates at the core pin
-    runs-on: ${{ github.event_name == 'pull_request' && !github.event.repository.private && 'ubuntu-latest' || fromJSON('["self-hosted","Linux","ubuntu24"]') }}
+    runs-on: ${{ (inputs.hosted || !github.event.repository.private) && 'ubuntu-latest' || fromJSON('["self-hosted","Linux","ubuntu24"]') }}
     steps:
       ## full history: the header gate dates each file from this
       ## tree's git log, and a shallow checkout would shift every
@@ -145,7 +156,7 @@ jobs:
   ## read. the check is the core's scripts/check_commits.py at the pin.
   dco:
     name: DCO sign-off, and no AI assistant credited
-    runs-on: ${{ github.event_name == 'pull_request' && !github.event.repository.private && 'ubuntu-latest' || fromJSON('["self-hosted","Linux","ubuntu24"]') }}
+    runs-on: ${{ (inputs.hosted || !github.event.repository.private) && 'ubuntu-latest' || fromJSON('["self-hosted","Linux","ubuntu24"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
