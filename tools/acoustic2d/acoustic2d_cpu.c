@@ -1,0 +1,333 @@
+/* the acoustic2d tool's cpu backend: the reference time loop.
+ *
+ * Written by Aaron Girard, Center for Wave Phenomena,
+ * Colorado School of Mines, December 2026.
+ *
+ * Copyright 2026 The gabbro authors
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: 2026 The gabbro authors
+ * Provenance: original work.
+ * Algorithm:  staggered velocity-pressure differences after Virieux
+ *             (1984), Geophysics 49:1933-1942, and Levander (1988),
+ *             Geophysics 53:1425-1436; the layer of Roden and Gedney
+ *             (2000), Microw. Opt. Technol. Lett. 27:334-339, and
+ *             Komatitsch and Martin (2007), Geophysics
+ *             72:SM155-SM167; docs/specs/acoustic2d-v1.md.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "acoustic2d.h"
+
+/* the state of a run (spec sect. 9): three fields on the padded grid
+ * with its halo, and the layer's memory variables on the layers
+ * alone. a driver that saves and restores these five arrays saves
+ * and restores the run */
+typedef struct {
+    wave_real *p, *vx, *vz;
+    wave_real *psi_px;      /* d/dx p  at the vx points, [layer cols][nz] */
+    wave_real *psi_vx;      /* d/dx vx at the nodes,     [layer cols][nz] */
+    wave_real *psi_pz;      /* d/dz p  at the vz points, [nx][layer rows] */
+    wave_real *psi_vz;      /* d/dz vz at the nodes,     [nx][layer rows] */
+    wave_real *acc;         /* [nz] one column of a derivative */
+} state;
+
+static void state_free(state *s)
+{
+    free(s->p);      free(s->vx);     free(s->vz);
+    free(s->psi_px); free(s->psi_vx); free(s->psi_pz); free(s->psi_vz);
+    free(s->acc);
+}
+
+static int state_alloc(const acoustic2d_plan *p, state *s)
+{
+    const size_t nfld = acoustic2d_field_size(p);
+    const size_t nlay = (size_t)acoustic2d_layer_count(p);
+    const size_t nxl  = nlay * (size_t)p->nz + 1, nzl = nlay * (size_t)p->nx + 1;
+
+    memset(s, 0, sizeof *s);
+    s->p      = calloc(nfld, sizeof *s->p);
+    s->vx     = calloc(nfld, sizeof *s->vx);
+    s->vz     = calloc(nfld, sizeof *s->vz);
+    s->psi_px = calloc(nxl, sizeof *s->psi_px);
+    s->psi_vx = calloc(nxl, sizeof *s->psi_vx);
+    s->psi_pz = calloc(nzl, sizeof *s->psi_pz);
+    s->psi_vz = calloc(nzl, sizeof *s->psi_vz);
+    s->acc    = calloc((size_t)p->nz, sizeof *s->acc);
+    if (s->p == NULL || s->vx == NULL || s->vz == NULL || s->psi_px == NULL ||
+        s->psi_vx == NULL || s->psi_pz == NULL || s->psi_vz == NULL ||
+        s->acc == NULL) {
+        state_free(s);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- the four derivatives, each one linear operator on a field ----
+ * col points at element (ix, 0) of a field; sz is the stride between
+ * columns. fwd takes nodes to the half points after them, bwd half
+ * points to nodes (spec sect. 3). */
+
+/* (D+x f)(ix + 1/2, iz) for every iz, into acc */
+static void col_dx_fwd(const acoustic2d_plan *p, const wave_real *col,
+                       ptrdiff_t sz, wave_real *acc)
+{
+    const int nz = p->nz;
+    int       m, iz;
+
+    for (iz = 0; iz < nz; iz++) acc[iz] = 0.0f;
+    for (m = 0; m < p->hw; m++) {
+        const wave_real *hi = col + (m + 1) * sz, *lo = col - m * sz;
+        const wave_real  c  = p->cx[m];
+
+        for (iz = 0; iz < nz; iz++) acc[iz] += c * (hi[iz] - lo[iz]);
+    }
+}
+
+/* (D-x f)(ix, iz) for every iz, into acc */
+static void col_dx_bwd(const acoustic2d_plan *p, const wave_real *col,
+                       ptrdiff_t sz, wave_real *acc)
+{
+    const int nz = p->nz;
+    int       m, iz;
+
+    for (iz = 0; iz < nz; iz++) acc[iz] = 0.0f;
+    for (m = 0; m < p->hw; m++) {
+        const wave_real *hi = col + m * sz, *lo = col - (m + 1) * sz;
+        const wave_real  c  = p->cx[m];
+
+        for (iz = 0; iz < nz; iz++) acc[iz] += c * (hi[iz] - lo[iz]);
+    }
+}
+
+/* (D+z f)(ix, iz + 1/2) and (D-z f)(ix, iz) at one point */
+static inline wave_real pt_dz_fwd(const acoustic2d_plan *p, const wave_real *col,
+                                  int iz)
+{
+    wave_real s = 0.0f;
+    int       m;
+
+    for (m = 0; m < p->hw; m++) s += p->cz[m] * (col[iz + m + 1] - col[iz - m]);
+    return s;
+}
+
+static inline wave_real pt_dz_bwd(const acoustic2d_plan *p, const wave_real *col,
+                                  int iz)
+{
+    wave_real s = 0.0f;
+    int       m;
+
+    for (m = 0; m < p->hw; m++) s += p->cz[m] * (col[iz + m] - col[iz - m - 1]);
+    return s;
+}
+
+/* ---- the two half steps ------------------------------------------ */
+
+/* v <- v - dt b D+ p */
+static void step_v(const acoustic2d_plan *p, state *s)
+{
+    const int       nx = p->nx, nz = p->nz, hw = p->hw;
+    const ptrdiff_t sz = (ptrdiff_t)nz + 2 * hw;
+    wave_real      *acc = s->acc;
+    int             ix, iz, m;
+
+    for (ix = 0; ix < nx - 1; ix++) {
+        const ptrdiff_t  at = (ix + hw) * sz + hw;
+        const wave_real *b  = p->bxdt + at;
+        wave_real       *v  = s->vx + at;
+
+        col_dx_fwd(p, s->p + at, sz, acc);
+        for (iz = 0; iz < nz; iz++) v[iz] -= b[iz] * acc[iz];
+    }
+    for (ix = 0; ix < nx; ix++) {
+        const ptrdiff_t  at  = (ix + hw) * sz + hw;
+        const wave_real *col = s->p + at;
+        const wave_real *b   = p->bzdt + at;
+        wave_real       *v   = s->vz + at;
+
+        for (iz = 0; iz < nz - 1; iz++) acc[iz] = 0.0f;
+        for (m = 0; m < hw; m++) {
+            const wave_real c = p->cz[m];
+
+            for (iz = 0; iz < nz - 1; iz++) acc[iz] += c * (col[iz + m + 1] - col[iz - m]);
+        }
+        for (iz = 0; iz < nz - 1; iz++) v[iz] -= b[iz] * acc[iz];
+    }
+}
+
+/* p <- p - dt kappa D- v */
+static void step_p(const acoustic2d_plan *p, state *s)
+{
+    const int       nx = p->nx, nz = p->nz, hw = p->hw;
+    const ptrdiff_t sz = (ptrdiff_t)nz + 2 * hw;
+    wave_real      *acc = s->acc;
+    int             ix, iz, m;
+
+    for (ix = 0; ix < nx; ix++) {
+        const ptrdiff_t  at  = (ix + hw) * sz + hw;
+        const wave_real *col = s->vz + at;
+        const wave_real *k   = p->kdt + at;
+        wave_real       *f   = s->p + at;
+
+        col_dx_bwd(p, s->vx + at, sz, acc);
+        for (m = 0; m < hw; m++) {
+            const wave_real c = p->cz[m];
+
+            for (iz = 0; iz < nz; iz++) acc[iz] += c * (col[iz + m] - col[iz - m - 1]);
+        }
+        for (iz = 0; iz < nz; iz++) f[iz] -= k[iz] * acc[iz];
+    }
+}
+
+/* ---- the layer's correction to each half step (spec sect. 5) ------
+ * psi <- beta psi + a (derivative), then the field takes psi as it
+ * took the derivative. the derivative is the one the half step just
+ * used: neither half step changes the field it differentiates. */
+
+static void layer_v(const acoustic2d_plan *p, state *s)
+{
+    const int       nx = p->nx, nz = p->nz, hw = p->hw;
+    const int       nl = acoustic2d_layer_count(p);
+    const ptrdiff_t sz = (ptrdiff_t)nz + 2 * hw;
+    wave_real      *acc = s->acc;
+    int             c, ix, iz;
+
+    for (c = 0; c < nl; c++) {
+        ix = acoustic2d_layer_index(p, c, nx);
+        if (ix < nx - 1 && p->xah[ix] != 0.0f) {
+            const ptrdiff_t  at   = (ix + hw) * sz + hw;
+            const wave_real *b    = p->bxdt + at;
+            const wave_real  beta = p->xbh[ix], a = p->xah[ix];
+            wave_real       *psi  = s->psi_px + (size_t)c * (size_t)nz;
+            wave_real       *v    = s->vx + at;
+
+            col_dx_fwd(p, s->p + at, sz, acc);
+            for (iz = 0; iz < nz; iz++) {
+                psi[iz] = beta * psi[iz] + a * acc[iz];
+                v[iz]  -= b[iz] * psi[iz];
+            }
+        }
+    }
+    for (ix = 0; ix < nx; ix++) {
+        const ptrdiff_t  at  = (ix + hw) * sz + hw;
+        const wave_real *col = s->p + at;
+        const wave_real *b   = p->bzdt + at;
+        wave_real       *psi = s->psi_pz + (size_t)ix * (size_t)nl;
+        wave_real       *v   = s->vz + at;
+
+        for (c = 0; c < nl; c++) {
+            iz = acoustic2d_layer_index(p, c, nz);
+            if (iz < nz - 1 && p->zah[iz] != 0.0f) {
+                psi[c] = p->zbh[iz] * psi[c] + p->zah[iz] * pt_dz_fwd(p, col, iz);
+                v[iz] -= b[iz] * psi[c];
+            }
+        }
+    }
+}
+
+static void layer_p(const acoustic2d_plan *p, state *s)
+{
+    const int       nx = p->nx, nz = p->nz, hw = p->hw;
+    const int       nl = acoustic2d_layer_count(p);
+    const ptrdiff_t sz = (ptrdiff_t)nz + 2 * hw;
+    wave_real      *acc = s->acc;
+    int             c, ix, iz;
+
+    for (c = 0; c < nl; c++) {
+        ix = acoustic2d_layer_index(p, c, nx);
+        if (p->xan[ix] != 0.0f) {
+            const ptrdiff_t  at   = (ix + hw) * sz + hw;
+            const wave_real *k    = p->kdt + at;
+            const wave_real  beta = p->xbn[ix], a = p->xan[ix];
+            wave_real       *psi  = s->psi_vx + (size_t)c * (size_t)nz;
+            wave_real       *f    = s->p + at;
+
+            col_dx_bwd(p, s->vx + at, sz, acc);
+            for (iz = 0; iz < nz; iz++) {
+                psi[iz] = beta * psi[iz] + a * acc[iz];
+                f[iz]  -= k[iz] * psi[iz];
+            }
+        }
+    }
+    for (ix = 0; ix < nx; ix++) {
+        const ptrdiff_t  at  = (ix + hw) * sz + hw;
+        const wave_real *col = s->vz + at;
+        const wave_real *k   = p->kdt + at;
+        wave_real       *psi = s->psi_vz + (size_t)ix * (size_t)nl;
+        wave_real       *f   = s->p + at;
+
+        for (c = 0; c < nl; c++) {
+            iz = acoustic2d_layer_index(p, c, nz);
+            if (p->zan[iz] != 0.0f) {
+                psi[c] = p->zbn[iz] * psi[c] + p->zan[iz] * pt_dz_bwd(p, col, iz);
+                f[iz] -= k[iz] * psi[c];
+            }
+        }
+    }
+}
+
+/* ---- injection and sampling: one table, two directions (sect. 4) -- */
+
+/* p <- p + dt kappa J qbar, qbar the mean of wavelet samples n, n+1 */
+static void inject(const acoustic2d_plan *p, state *s, int n)
+{
+    const wave_stencil *st = &p->src;
+    int                 i, k;
+
+    for (i = 0; i < st->npt; i++) {
+        const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
+        const float    amp = 0.5f * (w[n] + w[n + 1]) * p->area_inv;
+        const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
+        const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
+
+        for (k = 0; k < st->per; k++) s->p[idx[k]] += p->kdt[idx[k]] * (wgt[k] * amp);
+    }
+}
+
+/* sample io of every receiver: R p */
+static void sample(const acoustic2d_plan *p, const state *s, int io, float *out)
+{
+    const wave_stencil *st = &p->rec;
+    int                 i, k;
+
+    for (i = 0; i < st->npt; i++) {
+        const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
+        const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
+        double         sum = 0.0;
+
+        for (k = 0; k < st->per; k++) sum += (double)wgt[k] * (double)s->p[idx[k]];
+        out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)sum;
+    }
+}
+
+/* ---- the driver (spec sect. 3, time) ------------------------------ */
+
+int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
+                       size_t msgn)
+{
+    state    s;
+    unsigned mode;
+    int      n;
+
+    if (state_alloc(p, &s) != 0) {
+        snprintf(msg, msgn, "out of memory");
+        return -1;
+    }
+    mode = wavefd_denormals_off();
+    wavefd_progress("acoustic2d", p->progress, 0, p->nt - 1);
+    for (n = 0; n < p->nt; n++) {
+        if (n % p->jt == 0) sample(p, &s, n / p->jt, out);
+        if (n == p->nt - 1) break;
+        step_v(p, &s);
+        layer_v(p, &s);
+        step_p(p, &s);
+        layer_p(p, &s);
+        inject(p, &s, n);
+        wavefd_progress("acoustic2d", p->progress, n + 1, p->nt - 1);
+    }
+    wavefd_denormals_restore(mode);
+    state_free(&s);
+    return 0;
+}

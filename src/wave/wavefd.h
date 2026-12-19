@@ -1,0 +1,109 @@
+/* the numerics every finite-difference engine here shares.
+ *
+ * Written by Aaron Girard, Center for Wave Phenomena,
+ * Colorado School of Mines, December 2026.
+ *
+ * Copyright 2026 The gabbro authors
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: 2026 The gabbro authors
+ * Provenance: original work.
+ * Algorithm:  staggered differences after Virieux (1986), Geophysics
+ *             51:889-901, and Levander (1988), Geophysics
+ *             53:1425-1436, with the weights of Fornberg (1988),
+ *             Math. Comp. 51:699-706; the layer of Roden and Gedney
+ *             (2000), Microw. Opt. Technol. Lett. 27:334-339, and
+ *             Komatitsch and Martin (2007), Geophysics
+ *             72:SM155-SM167; docs/specs/acoustic2d-v1.md.
+ */
+#ifndef GB_WAVEFD_H
+#define GB_WAVEFD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { WAVEFD_ORDER_MAX = 16, WAVEFD_HW_MAX = 8 };
+
+/* the field type of the time loops (spec sect. 3, precision) */
+typedef float wave_real;
+
+/* the taylor weights c_1..c_M of a staggered first derivative of
+ * order 2M (spec sect. 3) into c[0..M-1]; returns M, or -1 when
+ * order is not even or lies outside 2 to WAVEFD_ORDER_MAX */
+int wavefd_coef(int order, double *c);
+
+/* the sum of |c_m| */
+double wavefd_coef_abs(const double *c, int hw);
+
+/* the relative phase-velocity error of the scheme along a grid axis
+ * at the wavenumber k, as a function of k h (spec sect. 6) */
+double wavefd_disp(const double *c, int hw, double kh);
+
+/* the lagrange stencil of a coordinate along one axis (spec sect. 4):
+ * xi is the position in grid units on an axis of n nodes, npts the
+ * points of the stencil; *k0 its first node, moved to stay inside
+ * 0..n-1, and w[0..npts-1] the weights. needs n >= npts */
+void wavefd_lagrange(double xi, int n, int npts, int *k0, double *w);
+
+/* the layer's recursion coefficients at a point a fraction zeta of
+ * the way into it (spec sect. 5): psi <- beta psi + a (derivative).
+ * zeta <= 0 is outside the layer and gives beta = 1, a = 0 */
+void wavefd_cpml(double zeta, double d0, double amax, double dt,
+                 double *beta, double *a);
+
+/* the layer's peak damping d0 for a thickness len, the largest
+ * velocity cmax and the reflection coefficient r (spec sect. 5) */
+double wavefd_cpml_d0(double cmax, double len, double r);
+
+/* the two frequencies of a wavelet's amplitude spectrum (spec sect.
+ * 6): w is [ntr][nt] at the step dt, the spectrum the sum over
+ * traces. *fpeak is where it is largest and *fmax the highest
+ * frequency at which it is at least frac of that. returns 0, -1 out
+ * of memory, -2 when the wavelet is all zeros */
+int wavefd_spectrum(const float *w, int nt, int ntr, double dt, double frac,
+                    double *fpeak, double *fmax);
+
+/* a table of nodes and weights: what injection scatters with and
+ * sampling gathers with (spec sect. 4 and 9). point i owns the
+ * entries i*per .. (i+1)*per - 1 */
+typedef struct {
+    int      npt;       /* points */
+    int      per;       /* entries per point */
+    int64_t *idx;       /* [npt*per] offset into a field array */
+    float   *w;         /* [npt*per] weight */
+} wave_stencil;
+
+/* the 2-d table of npt points on a grid of n2 by n1 nodes stored
+ * with a halo of hw cells (a field's element (i2, i1) is at
+ * (i2 + hw) * (n1 + 2 hw) + (i1 + hw)): xi1[i], xi2[i] the positions
+ * in grid units along axes 1 and 2, sh1, sh2 the offset of the field
+ * from the nodes (0 or 0.5), npts the points per axis. returns 0, or
+ * -1 out of memory */
+int  wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
+                       const double *xi2, double sh1, double sh2,
+                       int n1, int n2, int hw, int npts);
+void wave_stencil_free(wave_stencil *s);
+
+/* a time loop's arithmetic mode (spec sect. 3, precision): on x86,
+ * results and operands below the smallest normal number are taken as
+ * zero for the calling thread, since arithmetic on them is some
+ * hundred times slower there and the numerical precursor ahead of a
+ * wavefront is made of nothing else. off returns the mode it found,
+ * for restore; elsewhere the two do nothing */
+unsigned wavefd_denormals_off(void);
+void     wavefd_denormals_restore(unsigned mode);
+
+/* progress on stderr: mode 0 never, 1 lines, 2 one updating line.
+ * a call with done at zero starts the clock; the call with done at
+ * total ends the line and prints the total runtime */
+void wavefd_progress(const char *prog, int mode, int64_t done, int64_t total);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GB_WAVEFD_H */
