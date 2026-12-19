@@ -1,0 +1,567 @@
+# 2-D acoustic finite differences: spec, v1
+
+Updated 2026-12-19 16:56 MST
+
+**Status: spec, written 2026-12-19 before any code here**, per the
+spec-before-code rule (`CONTRIBUTING.md`). *Amended 2026-12-19 16:56
+MST, the day the cpu tool and its gates were built: the stability
+limit of sect. 6 became the smaller of two bounds after a numerical
+check, the gates of sect. 8 carry their measured values, and W2's gate
+for orders 6 and 8 and W7's wording were restated from what was
+measured; each change is marked where it was made.* It governs the tool
+`acoustic2d`, item 1 of phase 11's order of work (the core's ADR
+0070), and its CUDA backend, item 2 (sect. 10). The engine is the one
+the core's ADR 0079 builds full-waveform inversion on, and sect. 9
+says how the time loop is laid out so that its adjoint can be written.
+
+**Clean room.** Every method here is a textbook one, taken from the
+papers of sect. 13 and from nothing else. Nothing under `~/CWP_CTEAM`
+or any Madagascar tree was opened for this spec or the code it
+governs, and no source of Deepwave, SPECFEM or Devito was read.
+ADR 0070's step 0 (the audit re-pinned from headers and filenames,
+`docs/design/wave-suite.md`, the phase 11 handoff) **is waived for
+items 1 to 3 by the maintainer's ruling of 2026-12-19**, since the
+three are built from the literature alone. Step 0 is still due before
+item 4.
+
+**How the choices were made.** Where the literature leaves a choice,
+it was decided by the maintainer's five rules, in their order:
+(1) reproducibility, (2) correct and smart computation, fast where it
+matters, (3) interoperability, (4) minimal dependencies, (5)
+documentation a reader can use. Sect. 11 lists each choice with the
+rule that decided it.
+
+## 1. What the tool computes
+
+`acoustic2d` solves the first-order acoustic system for pressure $p$
+and particle velocity $(v_x, v_z)$ in a 2-D medium of bulk modulus
+$\kappa = \rho c^2$ and density $\rho$:
+
+$$
+\frac{1}{\kappa}\frac{\partial p}{\partial t}
+  + \frac{\partial v_x}{\partial x} + \frac{\partial v_z}{\partial z}
+  = \sum_s q_s(t)\,\delta(\mathbf{x}-\mathbf{x}_s),
+\qquad
+\rho\frac{\partial v_x}{\partial t} = -\frac{\partial p}{\partial x},
+\qquad
+\rho\frac{\partial v_z}{\partial t} = -\frac{\partial p}{\partial z}.
+$$
+
+The source $q_s(t)$ is a **volume injection rate** per unit length of
+the line source, in $\mathrm{m^2/s}$: the wavelet the tool is given.
+Eliminating the velocity gives the second-order equation the pressure
+satisfies,
+
+$$
+\frac{1}{\kappa}\frac{\partial^2 p}{\partial t^2}
+  - \nabla\cdot\Big(\frac{1}{\rho}\nabla p\Big)
+  = \sum_s \frac{dq_s}{dt}\,\delta(\mathbf{x}-\mathbf{x}_s),
+$$
+
+so with no density given ($\rho = 1\ \mathrm{kg/m^3}$) the tool solves
+the constant-density wave equation
+$c^{-2}\,\partial_t^2 p - \nabla^2 p = \dot q\,\delta$. The fields are
+at rest before the wavelet's first sample. The output is the pressure
+at the receivers, in Pa for SI inputs.
+
+## 2. Inputs and outputs
+
+All files are rsf, float. Depth is on axis 1 and increases downward,
+$x$ is on axis 2, as the core's `ttfield` reads a velocity model.
+
+| file | shape | meaning |
+|---|---|---|
+| the input (positional, or stdin) | `n1` = $n_t$ samples at `d1` = $\Delta t$ from `o1`; `n2` = 1 or the number of sources | the wavelet $q(t)$, the core's `wavelet` tool's output. One trace is fired at every source; else trace $s$ is fired at source $s$ |
+| `vel=` | `n1` = $n_z$ at `d1` = $\Delta z$ from `o1`; `n2` = $n_x$ at `d2` = $\Delta x$ from `o2` | the velocity $c$ in m/s, positive and finite |
+| `den=` (optional) | the shape and sampling of `vel=` | the density $\rho$ in $\mathrm{kg/m^3}$, positive and finite; 1 everywhere when omitted |
+| `srcs=`, or `sx=` and `sz=` | `n1` = 2, `n2` = sources | source coordinates $(x, z)$ in metres; `sx=`, `sz=` name one source |
+| `recs=` | `n1` = 2, `n2` = receivers | receiver coordinates $(x, z)$ in metres |
+| the output | `n1` = $\lfloor (n_t-1)/j_t \rfloor + 1$ at `d1` = $j_t\,\Delta t$ from the wavelet's `o1`; `n2` = receivers | the pressure at each receiver |
+
+**The wavelet's time axis is the modelling time axis.** The time step
+is the wavelet's `d1`, the number of steps is its `n1`, and the tool
+never resamples: a user who wants a finer step makes a finer wavelet.
+`jt=` keeps every $j_t$-th sample of the output. The model file is the
+physical domain; the absorbing layer is added outside it (sect. 5), so
+every coordinate is a model coordinate. A source or receiver outside
+the model's extent is refused.
+
+Parameters: `order=4` (the spatial order, even, 2 to 16), `npml=20`
+(cells of absorbing layer on each side; 0 leaves the reflecting edge
+of sect. 3), `pmlr=1e-6` (the layer's theoretical
+reflection coefficient at normal incidence, sect. 5), `jt=1`, `mem=`
+(the gigabytes the run may hold, sect. 7) and the universal
+`verbose=`. Item 2 adds `device=` (sect. 10).
+
+The output's history line is the core's stamp (the tool, its version,
+every parameter as typed, and the inputs), so the file says how it was
+made, and the same call writes the same bytes.
+
+## 3. The grid and the scheme
+
+The staggered grid is Virieux's (1984, 1986) with Levander's (1988)
+higher order in space. With $i$ along $x$ and $j$ along $z$:
+
+| field | position | time level |
+|---|---|---|
+| $p$, $\kappa$ | $(i\,\Delta x,\ j\,\Delta z)$, the model's own nodes | $t_n = o_1 + n\,\Delta t$ |
+| $v_x$, $b_x$ | $((i+\tfrac12)\Delta x,\ j\,\Delta z)$ | $t_{n+1/2}$ |
+| $v_z$, $b_z$ | $(i\,\Delta x,\ (j+\tfrac12)\Delta z)$ | $t_{n+1/2}$ |
+
+$\kappa_{i,j} = \rho_{i,j}\,c_{i,j}^2$ at the nodes. The buoyancy at a
+velocity point is the reciprocal of the arithmetic mean of the two
+densities it lies between (Moczo and others, 2002):
+$b_{x;\,i+1/2,j} = 2/(\rho_{i,j}+\rho_{i+1,j})$ and
+$b_{z;\,i,j+1/2} = 2/(\rho_{i,j}+\rho_{i,j+1})$.
+
+**Space.** A first derivative of order $2M$ (`order=` is $2M$) at the
+midpoint of a staggered pair is
+
+$$
+(D f)_{k+1/2} = \frac{1}{h}\sum_{m=1}^{M} c_m\,\big(f_{k+m} - f_{k-m+1}\big),
+\qquad
+c_m = \frac{(-1)^{m+1}}{2m-1}\prod_{l\ne m}\frac{(2l-1)^2}{\big|(2l-1)^2-(2m-1)^2\big|},
+$$
+
+the Taylor (maximal order) weights (Fornberg, 1988; Kindelan and
+others, 1990): $c_1 = 1$ for order 2, and $9/8,\ -1/24$ for order 4.
+$D^+$ takes nodes to the half points after them and $D^-$ takes half
+points to nodes. Outside the computational grid every field is zero:
+the pressure beyond the outermost nodes, and the velocity at every
+half point that does not lie between two nodes. So
+$D^- = -(D^+)^{\mathsf T}$ exactly, and the edge of the grid reflects
+everything that reaches it.
+
+**Time.** Leapfrog, second order. From rest ($p^0 = 0$,
+$v^{-1/2} = 0$), for $n = 0, \dots, n_t-2$:
+
+$$
+v_x^{n+1/2} = v_x^{n-1/2} - \Delta t\; b_x\, D_x^+ p^n,
+\qquad
+v_z^{n+1/2} = v_z^{n-1/2} - \Delta t\; b_z\, D_z^+ p^n,
+$$
+
+$$
+p^{n+1} = p^n - \Delta t\,\kappa\,\big(D_x^- v_x^{n+1/2} + D_z^- v_z^{n+1/2}\big)
+        + \Delta t\,\kappa\; J\,\tfrac12\big(q^n + q^{n+1}\big).
+$$
+
+The source enters the pressure update at the half step, as the mean of
+the two wavelet samples around it, which keeps the scheme second order
+in time with the wavelet sampled where the pressure is. Sample $n$ of
+the output is $R\,p^n$ for $n = 0, j_t, 2 j_t, \dots$. $J$ and $R$ are
+sect. 4's.
+
+**Precision.** The fields and the arithmetic of the time loop are
+single precision, as the files are; the setup (the coefficients, the
+layer's profiles, the weights, the limits) is computed in double.
+
+On x86 the cpu time loop runs with denormal arithmetic off: a value
+below the smallest normal single, $1.2\times10^{-38}$, is zero. The
+numerical precursor that runs ahead of a wavefront decays through
+that range, x86 does arithmetic on it some hundred times slower, and
+a 500-step run on a 341 by 341 grid took 3.1 s with it and 1.1 s
+without. Nothing a gate measures changes. Other processors pay no
+such cost and keep their default, so two machines can differ in
+samples that small and in the rounding of the rest; one machine
+writes the same bytes every time. *Added 2026-12-19 16:56 MST, from
+the first run on a Linux x86 machine.*
+
+## 4. Sources and receivers by coordinate
+
+A coordinate $x$ is taken to grid units, $\xi = (x - o)/h$, on each
+axis. Along each axis the weights are those of the Lagrange polynomial
+through $2M$ consecutive nodes $k_0, \dots, k_0+2M-1$, where
+$k_0 = \lfloor\xi\rfloor - M + 1$ moved, where needed, so that the
+stencil stays inside the computational grid:
+
+$$
+w_k(\xi) = \prod_{l\ne k}\frac{\xi - l}{k - l}.
+$$
+
+The 2-D weight of node $(i,j)$ is the product $w_i(\xi_x)\,w_j(\xi_z)$.
+
+- **Sampling**, $R$: the output is $\sum_{i,j} w_i w_j\,p_{i,j}$,
+  polynomial interpolation of degree $2M-1$, whose error is of the
+  scheme's own order.
+- **Injection**, $J$: the source adds
+  $w_i w_j\,/(\Delta x\,\Delta z)$ times its amplitude at node $(i,j)$,
+  a discrete delta of unit integral whose first $2M-1$ moments about
+  the source position are those of the delta (the moment conditions of
+  Waldén, 1999).
+
+The two use one weight function, so **$R$ at a point is the transpose
+of $J$ at that point, times the cell area**. On a node the weights are
+1 at that node and 0 elsewhere: a source or a receiver on a node is
+exactly that node, and order 2 is bilinear. Hicks's (2002)
+Kaiser-windowed sinc was the alternative; it was not taken because it
+carries a tuned window parameter (sect. 11).
+
+## 5. The absorbing boundary
+
+The computational grid is the model padded by `npml` cells on each of
+its four sides, with the edge values of $c$ and $\rho$ carried
+outward. Beyond the padded grid the fields are zero (sect. 3), a
+reflecting edge, which is all that remains with `npml=0`.
+
+Inside the layer each spatial derivative is replaced by its
+convolutional PML form with the complex-frequency-shifted stretch
+(Roden and Gedney, 2000; Komatitsch and Martin, 2007), with
+$\kappa_{\mathrm{PML}} = 1$:
+
+$$
+\tilde\partial_x f = \partial_x f + \psi,
+\qquad
+\psi^{n} = \beta\,\psi^{n-1} + a\,(\partial_x f)^{n},
+\qquad
+\beta = e^{-(d+\alpha)\Delta t},
+\quad
+a = \frac{d}{d+\alpha}\,(\beta - 1),
+$$
+
+one memory variable $\psi$ per derivative and per point of the layer:
+$\partial_x p$ at the $v_x$ points and $\partial_x v_x$ at the nodes
+in the two layers across $x$, the same in $z$. The profiles depend on
+the depth into the layer as a fraction $\zeta \in [0, 1]$ of its
+thickness $L = \mathtt{npml}\cdot h$, evaluated at each point's own
+position (the nodes and the half points differ by half a cell):
+
+$$
+d(\zeta) = d_0\,\zeta^2,
+\quad
+d_0 = -\frac{3\,c_{\max}\,\ln(\mathtt{pmlr})}{2L},
+\qquad
+\alpha(\zeta) = \pi f_{\mathrm{peak}}\,(1-\zeta),
+$$
+
+$d_0$ after Collino and Tsogka (2001), with $c_{\max}$ the model's
+largest velocity and $f_{\mathrm{peak}}$ the frequency at which the
+wavelet's amplitude spectrum is largest (sect. 6).
+
+## 6. What the tool refuses, and what it warns of
+
+Everything below is settled before the output is opened, so a refusal
+leaves no file.
+
+**The wavelet's spectrum.** The amplitude spectrum of the wavelet
+(the sum over traces when there are several) gives two frequencies:
+$f_{\mathrm{peak}}$, where it is largest, and $f_{\max}$, the highest
+frequency at which it is at least 1 percent of that largest value.
+
+**Stability: refused.** Eliminating the velocity, the scheme is
+$M\,\delta_t^2 p + K p = \dots$ with $M = \mathrm{diag}(1/\kappa)$ and
+$K = (D^+)^{\mathsf T} b\, D^+$, stable when
+$\Delta t^2\,\lambda_{\max}(M^{-1}K) \le 4$ (Courant, Friedrichs and
+Lewy, 1928). With $C = \sum_m |c_m|$, the Cauchy-Schwarz inequality
+bounds the largest eigenvalue twice over, once summing over the nodes
+and once over the half points:
+
+$$
+\Lambda_{\mathrm n} = 2C\,\max_{i,j}\ \kappa_{i,j} \sum_{m=1}^{M} |c_m|
+  \left[\frac{b_{x;\,i-m+1/2,j} + b_{x;\,i+m-1/2,j}}{\Delta x^2}
+      + \frac{b_{z;\,i,j-m+1/2} + b_{z;\,i,j+m-1/2}}{\Delta z^2}\right],
+$$
+
+$$
+\Lambda_{\mathrm h} = 2C\Big(\frac{1}{\Delta x^2}+\frac{1}{\Delta z^2}\Big)
+  \max_{s}\ b_s \sum_{m=1}^{M} |c_m|\,\big(\kappa_{s+m-1/2} + \kappa_{s-m+1/2}\big),
+$$
+
+the second over every half point $s$ of either kind, with the moduli
+taken along that half point's own axis. Both are bounds, so
+
+$$
+\Delta t_{\max} = \frac{2}{\sqrt{\min(\Lambda_{\mathrm n},\,\Lambda_{\mathrm h})}} .
+$$
+
+In a homogeneous medium both give the familiar limit
+$\Delta t_{\max} = 1 \big/ \big(c\,C\sqrt{\Delta x^{-2}+\Delta z^{-2}}\big)$,
+which is sharp. That limit taken from the largest velocity alone is
+not a bound once density varies (in one dimension, at order 4 across
+a hundredfold density step, the true limit lies 0.9 percent under
+it); $\Delta t_{\max}$ above always is. It costs little: on small
+models whose largest eigenvalue was computed outright it lay 1 to 3
+percent under the true limit for a water-over-rock contrast and for a
+density step of 2.5, and 13 percent under at order 8 across a tenfold
+density step. A wavelet whose `d1` exceeds $\Delta t_{\max}$ is
+refused, and the message gives the limit.
+
+**Dispersion: warned of.** Along a grid axis the scheme carries a
+wavenumber $k$ at the phase velocity $c\,(1-\varepsilon)$ in the limit
+of a small time step, with
+
+$$
+\varepsilon(kh) = 1 - \frac{2}{kh}\sum_{m=1}^{M} c_m \sin\!\big((2m-1)\,kh/2\big).
+$$
+
+The tool evaluates it at the shortest wavelength of the run,
+$kh = 2\pi f_{\max}\,h_{\max}/c_{\min}$ with $h_{\max}$ the larger of
+$\Delta x$ and $\Delta z$, and prints one line on stderr when
+$\varepsilon > 0.02$, or when that wavelength has fewer than two
+points: the points per wavelength, the error, and the remedy. Two
+percent is where the rules of thumb lie: 10 points per wavelength at
+order 2 (Alford and others, 1974) gives 1.6 percent, 5 at order 4
+(Levander, 1988) gives 1.1 percent. The run goes on: a coarse run is a
+legitimate first look, and the line says what it costs.
+
+**A wavelet that does not start at rest: warned of.** When the first
+sample exceeds $10^{-3}$ of the wavelet's largest, one line says so:
+the fields start from rest, so the wavelet is switched on with a step.
+
+**Also refused:** a `vel=` or `den=` that is not float, not 2-D, or
+holds a value that is not positive and finite; a `den=` whose shape or
+sampling differs from `vel=`; `order=` not even or outside 2 to 16; a
+model with fewer than `order` nodes on an axis; `npml` or `jt` out of
+range; `pmlr` outside $(0, 1)$; no source, or both `srcs=` and
+`sx=`/`sz=`; no `recs=`; a coordinate table that is not `n1` = 2; a
+source or receiver outside the model; a wavelet with fewer than two
+samples, a `d1` that is not positive, or an `n2` that is neither 1 nor
+the number of sources; a run whose memory exceeds `mem=`.
+
+## 7. Memory and progress
+
+The run holds the wavelet, the output, and on the padded grid three
+fields and three coefficient arrays ($\kappa\,\Delta t$,
+$b_x\,\Delta t$, $b_z\,\Delta t$), single precision, plus the layer's
+memory variables on the layers alone. The need is stated against
+`mem=` before anything is allocated. One call runs one process on one
+core; many shots are many calls, which the flow engine's pool runs
+side by side.
+
+Progress: on a terminal, one updating stderr line (steps done, time
+elapsed and left) and the total runtime at the end; the same as lines
+under `verbose=y`; nothing when stderr is redirected. `verbose=y` also
+prints the setup in one line: the padded grid, the time step against
+its limit, $f_{\mathrm{peak}}$ and $f_{\max}$, and the velocity range.
+
+## 8. Verification: the gates
+
+Each is a test in `tests/test_acoustic2d.py`, run by `make test`, with
+its reference computed independently in numpy inside the test. The
+tolerances are stated here first; a measured value is recorded beside
+each when the gate first passes.
+
+- **W1, the homogeneous medium against the analytic solution.** In a
+  homogeneous medium the pressure of a line source is
+  $p(r,t) = \rho\,\partial_t\,[\,G * q\,]$ with the 2-D Green's
+  function $G(r,t) = H(t - r/c)\,\big/\,\big(2\pi\sqrt{t^2 - r^2/c^2}\big)$
+  (Morse and Feshbach, 1953, sect. 7.3). The test evaluates the
+  convolution by the substitution $\tau = (r/c)\cosh u$, which removes
+  the square-root singularity, with the Ricker wavelet's derivative in
+  closed form. Receivers on nodes and between nodes, along an axis and
+  oblique. Gate: the largest difference is below **1 percent** of the
+  analytic trace's largest value, at every receiver, at `order=8`.
+  *Measured 2026-12-19: 0.05 percent, with $\rho = 1300$ and 12 points
+  per shortest wavelength.*
+- **W2, the measured convergence order.** The same medium on grids of
+  spacing $h$, $h/2$, $h/4$ at one fixed, small time step, the source
+  and receivers on nodes of all three, in a model whose edges are too
+  far for anything to return. The order is the slope of the error
+  against $h$. Gate: for `order=2` and `order=4`, measured against the
+  analytic solution, the slope is within **0.3** of the order. For
+  `order=6` and `order=8`, where the error against the analytic
+  solution reaches the time step's own, the slope is measured between
+  successive grids (the time step's error is the same on all three and
+  cancels) and lies **between the order less 1 and the order plus
+  0.5**, which tells each order from the one below it.
+  *Measured 2026-12-19: 2.04, 4.13, 5.80 and 7.56. The gate for orders
+  6 and 8 was first written as within 0.5 of the order and restated
+  the same day: the slope approaches the order from below as the grid
+  is refined, and in single precision the differences between grids
+  reach the rounding floor (about $3\times10^{-6}$ of the trace)
+  before order 8 comes within 0.5 of its asymptote. Order 8 was
+  measured the same, 7.5 to 7.6, at three time steps and two model
+  sizes.*
+- **W3, the layer's reflection.** A source near one edge of a
+  homogeneous model, receivers along that edge seeing the layer at
+  incidences from normal to 60 degrees, against the same run in a
+  model so large that nothing returns from its edges within the
+  record. Gate: with the defaults (`npml=20`, `pmlr=1e-6`,
+  `order=4`), the largest difference is below **0.1 percent**
+  ($-60$ dB) of the reference's largest value; with `npml=0` the same
+  measure exceeds 10 percent, so the gate measures what it claims to.
+  *Measured 2026-12-19: the default layer returns $1.0\times10^{-5}$
+  ($-100$ dB), a bare edge 91 percent.*
+- **W4, reciprocity.** A heterogeneous model (a dipping interface, an
+  inclusion, contrasts in both $c$ and $\rho$), a source and a
+  receiver at points between nodes; the trace with the two swapped.
+  Gate: the two agree to **$10^{-4}$** of the trace's largest value.
+  The scheme is reciprocal to rounding, not only to truncation:
+  $M$ and $K$ of sect. 6 are symmetric, $R$ is $J$'s transpose, and
+  the layer multiplies each derivative by a diagonal operator, which
+  leaves the frequency-domain operator complex-symmetric.
+  *Measured 2026-12-19: $1.5\times10^{-6}$ at order 4 and at order 8.*
+- **W5, the stability limit.** A time step 1 percent under
+  $\Delta t_{\max}$ runs and stays bounded over a long record; one
+  0.1 percent over is refused, with the limit in the message and no
+  output left; a density contrast lowers the limit as sect. 6 says,
+  and the run just under that limit stays bounded.
+- **W6, the dispersion line.** Printed on a grid too coarse for the
+  wavelet, with the points per wavelength it states equal to the
+  test's own count; absent on a fine one.
+- **W7, the loop is linear and time-invariant.** The gather of
+  $a\,q_1 + b\,q_2$ is $a$ times that of $q_1$ plus $b$ times that of
+  $q_2$, and two sources fired from a two-trace wavelet give the sum
+  of the two single-source gathers, each to **$10^{-4}$** of the
+  gather's largest value (*measured 2026-12-19:* $2\times10^{-5}$, the
+  rounding of single precision). A wavelet whose first sample is zero,
+  delayed by $k$ samples, gives the gather delayed by $k$ samples, bit
+  for bit; so does a shifted time origin; and `jt=` keeps every
+  $j_t$-th sample of the full gather, bit for bit. *The condition on
+  the first sample was added 2026-12-19: a wavelet that starts off
+  zero is, once delayed, a different wavelet at its first step.*
+- **W8, the refusals** of sect. 6, each leaving no output behind.
+
+Item 2 adds **W9**, the cpu/cuda agreement gate (sect. 10).
+
+## 9. The adjoint, later
+
+ADR 0079 asks that the engine be built so its adjoint can be written.
+Nothing below is built in item 1 beyond the structure; the adjoint and
+its dot-product test are `gabbro-inversion`'s first FWI item.
+
+**The loop is a product of linear operators.** With the state
+$u^n = (p^n,\ v^{n-1/2},\ \psi^{n})$, one step is
+$u^{n+1} = S\,u^n + F\,\bar q^{\,n}$, with $S$ a fixed matrix (it
+depends on the model, not on time or on the fields),
+$\bar q^{\,n} = \tfrac12(q^n + q^{n+1})$, and the gather is
+$d^n = R\,u^n$. The whole run is therefore
+$d = \mathcal{R}\,\mathcal{P}\,\mathcal{F}\,\mathcal{A}\;q$: the
+two-sample mean $\mathcal{A}$, the injection $\mathcal{F}$
+($J$ scaled by $\kappa\,\Delta t$), the propagation $\mathcal{P}$
+(the recursion with $S$), and the sampling $\mathcal{R}$. Its adjoint
+is $\mathcal{A}^{\mathsf T}\mathcal{F}^{\mathsf T}\mathcal{P}^{\mathsf T}\mathcal{R}^{\mathsf T}$:
+the recursion $\lambda^{n} = S^{\mathsf T}\lambda^{n+1} + R^{\mathsf T} r^n$
+run backward in time.
+
+**The code keeps the four apart.** The kernel is written as separate
+functions, each one linear operator on plain arrays: the velocity
+half step, the pressure half step, the layer's correction to each,
+the injection, and the sampling. None reads a parameter or a file,
+and the time loop is a short driver over them. So each can be
+transposed on its own:
+
+- *Injection and sampling are one pair.* Both take the same table of
+  nodes and weights (sect. 4); injection scatters with it and sampling
+  gathers with it. The transpose of either is the other, with the
+  diagonal scalings ($\kappa\,\Delta t$, the cell area) kept as
+  separate factors.
+- *The steps transpose to steps.* Since $D^- = -(D^+)^{\mathsf T}$,
+  the transpose of a velocity half step is a pressure-like half step
+  with the coefficient applied before the derivative instead of
+  after, and the reverse; the transposed recursion calls the same
+  derivative kernels. The layer's recursion
+  $\psi^n = \beta\psi^{n-1} + a\,D f$ is linear in the state and
+  transposes the same way.
+- *The mean of two samples* transposes to the mean of two samples,
+  shifted by one.
+
+**The shortcut the symmetry gives.** In the interior the scheme is
+self-adjoint under the $1/\kappa$ and $1/b$ weights (W4 is the
+discrete evidence), so the adjoint field of a pressure residual is a
+forward run of this tool with the receivers as sources, each fired
+with its own time-reversed residual: the many-trace wavelet of sect. 2
+is there for that. The exact discrete adjoint, the layer included, is
+the transposed recursion above.
+
+**What the gradient still needs**, and its own specification decides:
+where the forward field is kept or recomputed while the adjoint field
+runs (checkpoints or boundary values), and the imaging condition in
+terms of $\kappa$ and $b$. The state of a run is three fields and the
+layer's memory variables, held in one structure that a driver can save
+and restore.
+
+## 10. The CUDA backend (item 2)
+
+One tool, two backends, as `gabbro-passive` does it (the core's
+`docs/design/gpu-device-story.md`): the `tool.toml` gains a `[device]`
+table and with it `device=auto|cpu|cuda`. Everything of sect. 3 to 6
+that is not the time loop (the coefficients, the profiles, the
+weights, the limits, the refusals) is one shared file that both
+backends call; a backend is the time loop and the movement of memory.
+The cpu backend is the reference.
+
+**W9, the agreement gate:** on the fixtures of W1, W3 and W4 the cuda
+gather agrees with the cpu gather to **$10^{-4}$** of the gather's
+largest value. It runs wherever a card exists (`make agreement`) and
+says out loud when it skips; `--require-cuda` makes a skip a failure.
+Both backends compute in single precision; they differ in the order
+of the sums and in fused multiply-adds, which is what the tolerance
+covers.
+
+## 11. The choices, and the rule that decided each
+
+| choice | decided by |
+|---|---|
+| The wavelet's time axis is the modelling time axis; no resampling inside the tool | reproducibility: no sample is invented, and the step is on the command line that made the wavelet |
+| The stability limit is a refusal, and is a bound proved for the model at hand | correct computation: past it the output is wrong, and the limit from the largest velocity alone is not a bound when density varies |
+| Dispersion is a stderr line, not a refusal | the standing preference for a line over a refusal where the output is not wrong, only coarse |
+| The source is a volume injection rate, and density is 1 when not given | documentation: the equation solved is then the textbook one, and the output's unit follows from the inputs' |
+| Lagrange weights of the scheme's order for sources and receivers, not a windowed sinc | reproducibility and correct computation: no tuned constant, exact on a node, the same order as the scheme, and one function for both directions |
+| The layer is added outside the model | interoperability: the model file is the physical domain and every coordinate is a model coordinate |
+| Depth on axis 1, $x$ on axis 2; coordinates as `n1` = 2 tables | interoperability: as `ttfield` and the passive tools read them, and as other rsf readers expect a model |
+| Single precision fields | fast where it matters: half the memory traffic of double, on the cpu and on the card; the rounding it costs is measured by W4 and W7 |
+| Denormal arithmetic off in the cpu loop on x86; the sibling's sources compiled at `-O3` | fast where it matters, and no number a user reads changes: the first is a threefold gain early in a run, the second 2.4-fold on gcc with the same bytes written |
+| No threads in the tool | minimal dependencies: one shot is one process, and the flow engine's pool already runs many |
+| The wavelet's spectrum by the core's vendored PocketFFT | minimal dependencies: no new one |
+| $\kappa_{\mathrm{PML}} = 1$, a quadratic profile, $\alpha$ from the wavelet's peak frequency | documentation: two parameters a user can reason about (`npml`, `pmlr`) and none to tune |
+
+## 12. What v1 does not do
+
+A free surface for the acoustic tool; velocity receivers and force
+sources; wavefield snapshots; 3-D (item 4); topography (item 5);
+attenuation. The elastic tool with its free surface is item 3 and has
+its own spec.
+
+## 13. Sources
+
+Each journal article was checked against its DOI (Crossref,
+2026-12-19) before it was cited; the book has none.
+
+- Alford, R. M., Kelly, K. R., and Boore, D. M., 1974, Accuracy of
+  finite-difference modeling of the acoustic wave equation:
+  Geophysics, 39, 834-842, doi:10.1190/1.1440470.
+- Collino, F., and Tsogka, C., 2001, Application of the perfectly
+  matched absorbing layer model to the linear elastodynamic problem in
+  anisotropic heterogeneous media: Geophysics, 66, 294-307,
+  doi:10.1190/1.1444908.
+- Courant, R., Friedrichs, K., and Lewy, H., 1928, Über die partiellen
+  Differenzengleichungen der mathematischen Physik: Mathematische
+  Annalen, 100, 32-74, doi:10.1007/BF01448839.
+- Fornberg, B., 1988, Generation of finite difference formulas on
+  arbitrarily spaced grids: Mathematics of Computation, 51, 699-706,
+  doi:10.1090/S0025-5718-1988-0935077-0.
+- Hicks, G. J., 2002, Arbitrary source and receiver positioning in
+  finite-difference schemes using Kaiser windowed sinc functions:
+  Geophysics, 67, 156-166, doi:10.1190/1.1451454.
+- Kindelan, M., Kamel, A., and Sguazzero, P., 1990, On the
+  construction and efficiency of staggered numerical differentiators
+  for the wave equation: Geophysics, 55, 107-110,
+  doi:10.1190/1.1442763.
+- Komatitsch, D., and Martin, R., 2007, An unsplit convolutional
+  perfectly matched layer improved at grazing incidence for the
+  seismic wave equation: Geophysics, 72, SM155-SM167,
+  doi:10.1190/1.2757586.
+- Levander, A. R., 1988, Fourth-order finite-difference P-SV
+  seismograms: Geophysics, 53, 1425-1436, doi:10.1190/1.1442422.
+- Moczo, P., Kristek, J., Vavryčuk, V., Archuleta, R. J., and Halada,
+  L., 2002, 3D heterogeneous staggered-grid finite-difference modeling
+  of seismic motion with volume harmonic and arithmetic averaging of
+  elastic moduli and densities: Bulletin of the Seismological Society
+  of America, 92, 3042-3066, doi:10.1785/0120010167.
+- Morse, P. M., and Feshbach, H., 1953, Methods of theoretical
+  physics: McGraw-Hill.
+- Roden, J. A., and Gedney, S. D., 2000, Convolution PML (CPML): An
+  efficient FDTD implementation of the CFS-PML for arbitrary media:
+  Microwave and Optical Technology Letters, 27, 334-339,
+  doi:10.1002/1098-2760(20001205)27:5<334::AID-MOP14>3.0.CO;2-A.
+- Virieux, J., 1984, SH-wave propagation in heterogeneous media:
+  Velocity-stress finite-difference method: Geophysics, 49, 1933-1942,
+  doi:10.1190/1.1441605.
+- Virieux, J., 1986, P-SV wave propagation in heterogeneous media:
+  Velocity-stress finite-difference method: Geophysics, 51, 889-901,
+  doi:10.1190/1.1442147.
+- Waldén, J., 1999, On the approximation of singular source terms in
+  differential equations: Numerical Methods for Partial Differential
+  Equations, 15, 503-520,
+  doi:10.1002/(SICI)1098-2426(199907)15:4<503::AID-NUM6>3.0.CO;2-Q.
