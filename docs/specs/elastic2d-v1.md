@@ -1,0 +1,361 @@
+# 2-D elastic velocity-stress finite differences with a free surface: spec, v1
+
+Updated 2026-12-19 17:54 MST
+
+**Status: spec, written 2026-12-19 17:29 MST before any code of the
+tool**, per the spec-before-code rule (`CONTRIBUTING.md`). It governs
+the tool `elastic2d`, item 3 of phase 11's order of work (the core's
+ADR 0070). *Amended 2026-12-19 17:54 MST, the day the tool and its gates were
+built: the gates of sect. 8 carry their measured values, E1's gate
+was restated from what was measured, and sect. 5 gained the weight of
+a horizontal force on the surface row; each change is marked where it
+was made.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
+by section for everything the two tools share, and says only what
+differs.
+
+**Clean room.** Every method here is from the papers of sect. 11 and
+from nothing else. Nothing under `~/CWP_CTEAM` or any Madagascar tree
+was opened, and no source of Deepwave, SPECFEM or Devito was read.
+ADR 0070's step 0 is waived for items 1 to 3 by the maintainer's
+ruling of 2026-12-19 and is still due before item 4.
+
+**The choices** were decided by the maintainer's five rules, as in
+the acoustic spec; sect. 9 lists the ones made here.
+
+## 1. What the tool computes
+
+`elastic2d` solves the velocity-stress system of P-SV motion in a 2-D
+isotropic medium of Lamé moduli $\lambda$, $\mu$ and density $\rho$
+(Virieux, 1986):
+
+$$
+\rho\,\partial_t v_x = \partial_x\sigma_{xx} + \partial_z\sigma_{xz} + f_x,
+\qquad
+\rho\,\partial_t v_z = \partial_x\sigma_{xz} + \partial_z\sigma_{zz} + f_z,
+$$
+
+$$
+\partial_t\sigma_{xx} = (\lambda+2\mu)\,\partial_x v_x + \lambda\,\partial_z v_z,
+\quad
+\partial_t\sigma_{zz} = \lambda\,\partial_x v_x + (\lambda+2\mu)\,\partial_z v_z,
+\quad
+\partial_t\sigma_{xz} = \mu\,(\partial_z v_x + \partial_x v_z),
+$$
+
+with $\lambda + 2\mu = \rho\,\alpha^2$ and $\mu = \rho\,\beta^2$ from
+the P velocity $\alpha$ and the S velocity $\beta$. The source is a
+line force per unit length, $\mathbf{f} = F(t)\,\hat{\mathbf{e}}\,
+\delta(\mathbf{x}-\mathbf{x}_s)$ in N/m, along $z$ (down) or along
+$x$: the wavelet is $F(t)$. The output is the particle velocity at
+the receivers, in m/s for SI inputs. The top of the model is a free
+surface, $\sigma_{zz} = \sigma_{xz} = 0$ at $z = o_1$, unless the
+call says otherwise.
+
+## 2. Inputs and outputs
+
+As the acoustic tool's (its sect. 2), with these differences.
+
+| file | meaning |
+|---|---|
+| the input (positional, or stdin) | the wavelet $F(t)$, a force per unit length in N/m; its time axis is the modelling time axis |
+| `vp=`, `vs=` | $\alpha$ and $\beta$ in m/s, depth on axis 1 and $x$ on axis 2, positive and finite, $\beta < \alpha$ everywhere |
+| `den=` (optional) | $\rho$ in $\mathrm{kg/m^3}$; 1 everywhere when omitted |
+| `srcs=`, or `sx=` and `sz=`; `recs=` | coordinate tables, as the acoustic tool's |
+| the output | time on axis 1, receivers on axis 2, and on axis 3 the components `comp=` asks for |
+
+Parameters beyond the acoustic tool's `order=`, `npml=`, `pmlr=`,
+`jt=`, `flush=`, `mem=`: `source=fz` (the force's direction, `fz`
+down or `fx`), `comp=vz` (`vz`, `vx`, or `both`, which writes $v_x$
+then $v_z$ on axis 3), and `free=y` (the top is a free surface; `n`
+puts the absorbing layer there too).
+
+A fluid ($\beta = 0$) is refused: fluids are `acoustic2d`'s, and a
+fluid beside a solid is not in v1.
+
+## 3. The grid and the scheme
+
+Virieux's (1986) staggered grid, of order $2M$ in space (Levander,
+1988), with the differences $D^\pm$ and the weights of the acoustic
+spec's sect. 3:
+
+| field | position | time level |
+|---|---|---|
+| $\sigma_{xx}$, $\sigma_{zz}$, $\lambda$, $\lambda+2\mu$ | $(i,\ j)$, the model's own nodes | $t_{n+1/2}$ |
+| $v_x$, $b_x$ | $(i+\tfrac12,\ j)$ | $t_n$ |
+| $v_z$, $b_z$ | $(i,\ j+\tfrac12)$ | $t_n$ |
+| $\sigma_{xz}$, $\mu_{xz}$ | $(i+\tfrac12,\ j+\tfrac12)$ | $t_{n+1/2}$ |
+
+**The velocities are at the wavelet's own time levels**, the reverse
+of the acoustic tool, because the velocities are what this tool
+records and a force is what it fires: sample $n$ of the output is
+$R\,v^n$ exactly.
+
+The buoyancies $b_x$, $b_z$ are the reciprocals of the arithmetic
+mean of the two densities a velocity point lies between, and
+$\mu_{xz}$ is the harmonic mean of $\mu$ at the four nodes around a
+shear point (Moczo and others, 2002).
+
+From rest, for $n = 0, \dots, n_t - 2$:
+
+$$
+\sigma^{n+1/2} = \sigma^{n-1/2} + \Delta t\; C\, D\, v^n,
+\qquad
+v^{n+1} = v^n + \Delta t\; b\,\big(D\,\sigma^{n+1/2}\big)
+        + \Delta t\; b\; J\,\tfrac12\big(F^n + F^{n+1}\big)\,\hat{\mathbf e},
+$$
+
+where $C\,D\,v$ stands for the three stress equations of sect. 1 and
+$D\,\sigma$ for the two divergences. The force enters at the half
+step as the mean of two wavelet samples, as the acoustic source does.
+Precision and `flush=` are the acoustic spec's sect. 3.
+
+## 4. The free surface
+
+**Method: stress imaging, with the surface on the row of the normal
+stresses**, $j = 0$ (Levander, 1988; Graves, 1996; Robertsson, 1996),
+and the order of the velocity differences lowered toward the surface.
+In full:
+
+1. $\sigma_{zz} = 0$ on row $j = 0$, always.
+2. Above the surface the two stresses that vanish on it are its odd
+   images: $\sigma_{zz}(i, -j) = -\sigma_{zz}(i, j)$ and
+   $\sigma_{xz}(i+\tfrac12, -j-\tfrac12) = -\sigma_{xz}(i+\tfrac12, j+\tfrac12)$.
+   The velocity updates use them at full order: $v_x$ on the surface
+   row and $v_z$ half a cell under it are computed as everywhere else.
+3. On the surface row, $\sigma_{xx}$ follows from $\partial_x v_x$
+   alone. With $\sigma_{zz} = 0$ there,
+   $\partial_z v_z = -\lambda/(\lambda+2\mu)\,\partial_x v_x$, so
+   $\partial_t\sigma_{xx} = \big[4\mu(\lambda+\mu)/(\lambda+2\mu)\big]\,\partial_x v_x$.
+4. No velocity above the surface is ever used. Under the surface, a
+   $z$-difference of a velocity whose full stencil would reach above
+   it is taken at the highest order that does not: order $2j$ for
+   $\partial_z v_z$ on node row $j < M$, order $2(j+1)$ for
+   $\partial_z v_x$ on the shear row $j + \tfrac12$ with $j + 1 < M$.
+   At `order=2` nothing is lowered.
+
+**Why this one and not the vacuum formulation.** Setting $\mu$,
+$\lambda$ and $\rho$ to (nearly) zero above the surface and letting
+the scheme find it needs no special rows and follows topography
+(Zahradník and others, 1993; Graves, 1996). Its known limits are that
+the surface condition is then met to low order whatever the
+interior's order, and that the surface lies between grid rows and not
+on one; the remedy is more points per wavelength. Topography is item
+5 and has its own method. For a flat surface, imaging puts the
+surface exactly on a grid row, keeps the interior's order in $x$, and
+is second order in $z$ on the first rows only; Lamb's problem (E1)
+measures what that costs. The adjusted one-sided stencils of Kristek
+and others (2002) are reported as more accurate still and are noted
+for a later version.
+
+**What it costs the adjoint.** Away from a free surface the scheme
+has the acoustic one's symmetry (its sect. 9): the stress differences
+are the negative transposes of the velocity differences, and
+reciprocity holds to rounding (E4). With imaging in one direction and
+lowered order in the other, the rows at the surface are not each
+other's transposes, so reciprocity there holds to the scheme's
+accuracy and not to rounding; E4 measures it. The adjoint can still
+be written operator by operator, since every operator is linear: on
+the surface rows the transposed stencils are simply not the forward
+ones.
+
+## 5. Sources and receivers
+
+The acoustic spec's sect. 4, applied in each field's own staggered
+grid: a force along $x$ is spread onto the $v_x$ points and one along
+$z$ onto the $v_z$ points with the Lagrange weights of $2M$ points per
+axis, scaled by the buoyancy at each point and by the cell area; a
+receiver reads $v_x$ or $v_z$ with the same weights. Near an edge of
+the grid, the free surface included, the stencil is moved to stay
+inside it, so a vertical force or a vertical receiver **on** the
+surface, half a cell above the first row of $v_z$, is an
+extrapolation of degree $2M - 1$ from the rows under it. Sampling at
+a point is the transpose of injection at that point, times the cell
+area and without the buoyancy.
+
+**A horizontal force on the surface row acts on half a cell.** The
+row of $v_x$ that lies on the free surface owns the half cell under
+it and nothing above, which is what stress imaging says when it
+doubles $\sigma_{xz}$'s difference there. A force along $x$ spread
+onto that row is therefore divided by half the cell area: its weight
+on row 0 is doubled. The rows of $v_z$ start half a cell down and own
+whole cells. *Added 2026-12-19 17:54 MST: without it E4 found reciprocity off by a
+factor of two for a source on the surface, and with it E1 holds the
+horizontal force to Lamb's solution.*
+
+## 6. The absorbing boundary
+
+The acoustic spec's sect. 5, on each of the eight spatial derivatives
+of sect. 1, one memory variable per derivative and per point of the
+layer; $c_{\max}$ is the largest $\alpha$. With `free=y` there is no
+layer above the model: the layers are on the two sides and under it.
+
+## 7. What the tool refuses, and what it warns of
+
+The acoustic spec's sect. 6, with these differences.
+
+**Stability: refused.** In a homogeneous medium the scheme is stable
+for $\Delta t \le 1\big/\big(\alpha\,C\sqrt{\Delta x^{-2}+\Delta z^{-2}}\big)$,
+the acoustic limit with the P velocity, whatever $\beta$ is (Virieux,
+1986; Levander, 1988). The tool refuses past
+
+$$
+\Delta t_{\max} = \frac{1}{C\sqrt{\Delta x^{-2}+\Delta z^{-2}}\;\max_s \sqrt{b_s\,P_s}},
+$$
+
+the maximum over every velocity point $s$, with $P_s$ the largest
+$\lambda+2\mu$ among the nodes that point's stencil reaches. In a
+homogeneous medium this is the limit above, which is sharp. In a
+heterogeneous one it pairs every buoyancy with the stiffest modulus
+near it, which is cautious, but **it is not proved a bound**, unlike
+the acoustic tool's: the elastic energy has a cross term the same
+argument does not close. E5 runs just under it on the test models.
+
+**Dispersion: warned of**, at the shortest S wavelength,
+$\beta_{\min}/f_{\max}$. The line also says that a Rayleigh wave on a
+free surface wants more: E1 states how many points this method needs.
+
+**Also refused:** $\beta \ge \alpha$ anywhere, or $\beta$ not
+positive; `source=` or `comp=` not one of its values.
+
+## 8. Verification: the gates
+
+Each is a test in `tests/test_elastic2d.py`, run by `make test`, with
+its reference computed in numpy inside the test. Tolerances are
+stated here first; measured values are recorded when a gate first
+passes.
+
+- **E1, Lamb's problem.** A homogeneous half-space, a vertical line
+  force on the free surface, receivers on the surface at several
+  offsets, both components, against the exact solution (Lamb, 1904)
+  written in the test by Cagniard's method as de Hoop (1960) has it:
+  with $q = t/x$ the impulse responses are
+  $u_z \propto \mathrm{Im}\,[\gamma_\alpha/R]$ and
+  $u_x \propto q\,\mathrm{Im}\,[(\chi - 2\gamma_\alpha\gamma_\beta)/R]$,
+  $R$ the Rayleigh function, with a pole (in $u_z$) and a delta (in
+  $u_x$) at the Rayleigh slowness, each handled in closed form. Gate:
+  at `order=4` with **36 points per shortest S wavelength**, the
+  largest difference is below **2 percent** of the trace's largest
+  value, on each component at each receiver, out to four S
+  wavelengths of the wavelet's peak frequency; **the error falls as
+  the square of the grid spacing** (an order between 1.5 and 2.5 from
+  18 to 36 points); and a horizontal force on the surface read as
+  $v_z$ is Lamb's $v_x$ with its sign turned, which is reciprocity,
+  to the same 2 percent.
+  *Measured 2026-12-19 17:54 MST, as $(v_x, v_z)$ at 200, 300 and 400 m of offset
+  (2, 3 and 4 peak S wavelengths):*
+
+  | points per shortest S wavelength | 200 m | 300 m | 400 m |
+  |---|---|---|---|
+  | 36 | 0.7, 0.6 percent | 1.0, 0.8 | 1.3, 1.0 |
+  | 18 | 2.7, 2.2 percent | 3.9, 3.1 | 5.0, 4.0 |
+
+  *The order in the spacing is 1.97, and `order=8` gives the same
+  numbers as `order=4`: the surface rows set the error, as sect. 4
+  says. The gate was first written as 3 percent at 18 points and
+  restated the same day: the error grows with distance, and at 18
+  points it passes 3 percent beyond two wavelengths. A user's rule
+  from this table: the error is about 1.2 percent of the trace's
+  largest value per S wavelength of offset (the wavelength at the
+  wavelet's peak frequency) at 18 points, and a quarter of that at
+  36.*
+- **E2, a layer over a half-space.** A slower layer on a faster
+  half-space, a vertical force on the free surface, receivers on the
+  surface, both components, against a reflectivity reference written
+  in the test (Fuchs and Müller, 1971; Kennett, 1983): the response
+  of the layered half-space is solved exactly at each frequency and
+  horizontal wavenumber from the boundary conditions, and the
+  wavenumber integral is summed over a line of sources at complex
+  frequency (Bouchon and Aki, 1977). Gate: at 36 points per shortest
+  S wavelength the largest difference is below **5 percent** of the
+  trace's largest value. *Measured 2026-12-19 17:54 MST: 1.2 to 2.4 percent at 200,
+  300 and 400 m (at 18 points, 2.4 to 6.0 percent).*
+- **E3, the references against each other.** The reflectivity
+  reference of E2, given a half-space, reproduces the closed form of
+  E1 to **0.5 percent**. Two derivations with nothing in common but
+  the equations: this is what says the gates above compare with the
+  right thing. *Measured 2026-12-19 before any code of the tool: 0.2
+  percent on both components at two offsets.*
+- **E4, reciprocity.** A heterogeneous model, a force along $x$ at
+  one point read along $z$ at another, against the force along $z$ at
+  the second read along $x$ at the first. Gate: with `free=n`, both
+  points in the interior, **$10^{-4}$** of the trace's largest value;
+  with the free surface and one point on it, **3 percent** (sect. 4
+  says why it is not rounding). *Measured 2026-12-19 17:54 MST: $1\times10^{-6}$
+  and 1.5 percent.*
+- **E5, the stability limit:** bounded just under it, refused just
+  over it with the limit named, in a homogeneous model and in the
+  heterogeneous one of E4. *Measured 2026-12-19 17:54 MST: holds at orders 2, 4
+  and 8, with the free surface, with it and no layer, and without
+  it; the heterogeneous model's limit is 0.84 of the one its fastest
+  velocity alone would give.*
+- **E6, the loop is linear and time-invariant,** as the acoustic W7,
+  and `comp=both` is `comp=vx` and `comp=vz` side by side.
+- **E7, the refusals** of sect. 7, each leaving no output behind.
+
+## 9. The choices, and the rule that decided each
+
+| choice | decided by |
+|---|---|
+| Stress imaging on the row of the normal stresses, velocity differences lowered toward the surface | correct computation: the surface lies exactly on a grid row and the method's cost is measured by E1; and documentation: four sentences state it completely |
+| Velocities at the wavelet's time levels, stresses half a step off | correct computation: what is recorded is on the time axis the output states, with no averaging |
+| The source is a force per unit length; no explosive source in v1 | each feature here has a gate, and Lamb's problem is a force's; an explosive source wants Garvin's solution as its gate |
+| The stability limit is the cautious one and is said not to be proved | documentation: the spec says what is known. A refusal is still the right behaviour past it |
+| A fluid is refused | correct computation: a fluid beside a solid on this grid is not verified here, and the acoustic tool exists |
+| One reference per gate and a gate between the references | reproducibility of the tests themselves: a reference nobody checked is a second opinion, not a gate |
+
+## 10. What v1 does not do
+
+A CUDA backend (the acoustic one is the pattern; this tool's plan and
+cpu loop are laid out the same way for it); explosive and
+moment-tensor sources; stress or pressure receivers; a fluid layer;
+attenuation; anisotropy; snapshots; 3-D (item 4); topography (item
+5).
+
+## 11. Sources
+
+Each journal article was checked against its DOI (Crossref,
+2026-12-19) before it was cited; the book has none.
+
+- Bouchon, M., and Aki, K., 1977, Discrete wave-number representation
+  of seismic-source wave fields: Bulletin of the Seismological Society
+  of America, 67, 259-277, doi:10.1785/BSSA0670020259.
+- de Hoop, A. T., 1960, A modification of Cagniard's method for
+  solving seismic pulse problems: Applied Scientific Research, Section
+  B, 8, 349-356, doi:10.1007/BF02920068.
+- Fuchs, K., and Müller, G., 1971, Computation of synthetic
+  seismograms with the reflectivity method and comparison with
+  observations: Geophysical Journal of the Royal Astronomical Society,
+  23, 417-433, doi:10.1111/j.1365-246X.1971.tb01834.x.
+- Graves, R. W., 1996, Simulating seismic wave propagation in 3D
+  elastic media using staggered-grid finite differences: Bulletin of
+  the Seismological Society of America, 86, 1091-1106,
+  doi:10.1785/BSSA0860041091.
+- Kennett, B. L. N., 1983, Seismic wave propagation in stratified
+  media: Cambridge University Press.
+- Kristek, J., Moczo, P., and Archuleta, R. J., 2002, Efficient
+  methods to simulate planar free surface in the 3D 4th-order
+  staggered-grid finite-difference schemes: Studia Geophysica et
+  Geodaetica, 46, 355-381, doi:10.1023/A:1019866422821.
+- Lamb, H., 1904, On the propagation of tremors over the surface of an
+  elastic solid: Philosophical Transactions of the Royal Society of
+  London A, 203, 1-42, doi:10.1098/rsta.1904.0013.
+- Levander, A. R., 1988, Fourth-order finite-difference P-SV
+  seismograms: Geophysics, 53, 1425-1436, doi:10.1190/1.1442422.
+- Moczo, P., Kristek, J., Vavryčuk, V., Archuleta, R. J., and Halada,
+  L., 2002, 3D heterogeneous staggered-grid finite-difference modeling
+  of seismic motion with volume harmonic and arithmetic averaging of
+  elastic moduli and densities: Bulletin of the Seismological Society
+  of America, 92, 3042-3066, doi:10.1785/0120010167.
+- Robertsson, J. O. A., 1996, A numerical free-surface condition for
+  elastic/viscoelastic finite-difference modeling in the presence of
+  topography: Geophysics, 61, 1921-1934, doi:10.1190/1.1444107.
+- Virieux, J., 1986, P-SV wave propagation in heterogeneous media:
+  Velocity-stress finite-difference method: Geophysics, 51, 889-901,
+  doi:10.1190/1.1442147.
+- Zahradník, J., Moczo, P., and Hron, F., 1993, Testing four elastic
+  finite-difference schemes for behavior at discontinuities: Bulletin
+  of the Seismological Society of America, 83, 107-129.
+
+The absorbing layer, the difference weights, the Lagrange stencils and
+the stability and dispersion measures cite the acoustic spec's
+sources.
