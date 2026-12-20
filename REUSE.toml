@@ -2,6 +2,7 @@
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, November 2026.
+# Updated December 2026.
 #
 # Copyright 2026 The gabbro authors
 #
@@ -16,11 +17,13 @@ version = 1
 ## CC-BY-4.0, and a file derived from another work keeps that work's
 ## licence and holder beside ours. a file's own header wins over this.
 
-## documentation: Markdown, under docs/ and at the root.
+## documentation: Markdown, under docs/ and at the root, and the
+## README beside the tools.
 [[annotations]]
 path = [
     "docs/**",
     "*.md",
+    "tools/README.md",
 ]
 SPDX-FileCopyrightText = "2026 The gabbro authors"
 SPDX-License-Identifier = "CC-BY-4.0"

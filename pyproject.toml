@@ -15,7 +15,8 @@
 ## cannot); it becomes a released wheel the day the core first
 ## publishes. hatchling refuses a direct-url dependency unless told
 ## to allow it, which [tool.hatch.metadata] does. the package is a
-## stub, the version and nothing else, until the first tool lands.
+## stub, the version and nothing else: the tools are C, built by the
+## Makefile against a core checkout.
 
 [build-system]
 requires      = ["hatchling"]
@@ -24,12 +25,12 @@ build-backend = "hatchling.build"
 [project]
 name            = "gabbro-wave"
 version         = "0.0.0"
-description     = "Wave modelling for gabbro: finite-difference engines, acoustic first (a stub python package; nothing built yet)"
+description     = "Wave modelling for gabbro: finite-difference engines, acoustic first (a stub python package; the tools are C, built with make)"
 readme          = "README.md"
 license         = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies    = [
-    "gabbro @ git+https://github.com/gabbro-ca/gabbro.git@f0b2beb604e30000bf4def3f131a99afd178e629",
+    "gabbro @ git+https://github.com/gabbro-ca/gabbro.git@b25e3acad3876a006974f9451561583d601b5000",
 ]
 
 [project.urls]

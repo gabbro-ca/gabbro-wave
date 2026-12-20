@@ -1,0 +1,607 @@
+#!/usr/bin/env python3
+# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W8.
+#
+# Written by Aaron Girard, Center for Wave Phenomena,
+# Colorado School of Mines, December 2026.
+#
+# Copyright 2026 The gabbro authors
+#
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The gabbro authors
+# Provenance: original work.
+'''
+the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W8.
+
+W1 holds the tool in a homogeneous medium to the pressure of a line
+source, the 2-D Green's function convolved with the wavelet, which
+this file integrates itself. W2 measures the order of convergence
+under grid refinement for order=2, 4, 6 and 8. W3 measures what the
+absorbing layer sends back, against a run in a model so large that
+nothing returns. W4 swaps a source and a receiver in a heterogeneous
+model. W5 holds the stability limit to this file's own, runs just
+under it and is refused just over it. W6 is the dispersion line, W7
+the linearity and time invariance of the loop, W8 the refusals, each
+leaving no output behind. every reference is computed here in numpy;
+the wavelets are the core's own tool's.
+
+    tests/test_acoustic2d.py --build build --core <core checkout>
+    tests/test_acoustic2d.py --build build --core <core> --only W1,W4
+'''
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+fails  = []
+checks = 0
+notes  = []
+
+## the tolerances of spec sect. 8
+TOL_W1  = 1e-2              # largest error against the analytic trace, of its peak
+TOL_W2A = 0.3               # measured order against the scheme's, order 2 and 4
+LOW_W2S = 1.0               # between successive grids, order 6 and 8: no more than this under
+TOP_W2S = 0.5               # and no more than this over
+TOL_W3  = 1e-3              # what the default layer returns, of the reference's peak
+MIN_W3  = 1e-1              # what an edge with no layer returns, at least
+TOL_W4  = 1e-4              # reciprocity, of the trace's peak
+TOL_W7  = 1e-4              # linearity, of the gather's peak
+
+
+def check(name, ok, detail=''):
+    global checks
+    checks += 1
+    if not ok:
+        fails.append(name)
+        print(f'FAIL {name}\n  {detail}', file=sys.stderr)
+
+
+def note(text):
+    notes.append(text)
+    print(text)
+
+
+class harness:
+    def __init__(self, build, core, work):
+        self.build = Path(build).resolve()
+        self.bin   = str(self.build / 'gbacoustic2d')
+        self.wtool = str(self.build / 'gbwavelet')
+        self.work  = Path(work)
+        self.env   = dict(os.environ, GB_DATAPATH=str(self.work / 'datapath'))
+        (self.work / 'datapath').mkdir(parents=True, exist_ok=True)
+        sys.path.insert(0, str(Path(core) / 'python'))
+        from gabbro.io import rsf
+        self.rsf = rsf
+        self.n   = 0
+
+    def name(self, stem):
+        self.n += 1
+        return f'{stem}{self.n}.rsf'
+
+    def model(self, arr, dx, dz, ox=0.0, oz=0.0):
+        '''a model file from arr[ix][iz]: depth on axis 1, x on axis 2.'''
+        path = self.work / self.name('model')
+        axes = [(arr.shape[1], dz, oz), (arr.shape[0], dx, ox)]
+        with self.rsf.create(path, axes, dtype='float32', pack=True) as g:
+            g.array[:] = arr.astype('=f4')
+        return str(path)
+
+    def table(self, pts):
+        '''a coordinate table from [(x, z), ...].'''
+        arr  = np.asarray(pts, dtype='=f4').reshape(-1, 2)
+        path = self.work / self.name('table')
+        with self.rsf.create(path, [(2, 1.0, 0.0), (arr.shape[0], 1.0, 0.0)],
+                             dtype='float32', pack=True) as g:
+            g.array[:] = arr
+        return str(path)
+
+    def traces(self, arr, dt, o1=0.0):
+        '''a wavelet file from arr[trace][sample].'''
+        arr  = np.atleast_2d(np.asarray(arr, dtype='=f4'))
+        path = self.work / self.name('wav')
+        with self.rsf.create(path, [(arr.shape[1], dt, o1), (arr.shape[0], 1.0, 0.0)],
+                             dtype='float32', pack=True) as g:
+            g.array[:] = arr
+        return str(path)
+
+    def wavelet(self, nt, dt, freq, t0):
+        '''the core's ricker: the source every gate fires.'''
+        path = self.work / self.name('ricker')
+        p = subprocess.run([self.wtool, f'n1={nt}', f'd1={float(dt)!r}',
+                            f'freq={float(freq)!r}', f't0={float(t0)!r}',
+                            f'out={path}', 'pack=y'],
+                           capture_output=True, env=self.env, cwd=self.work)
+        if p.returncode != 0:
+            raise RuntimeError(f'wavelet: {p.stderr.decode()}')
+        return str(path)
+
+    def run(self, args, expect_fail=False):
+        p = subprocess.run([self.bin] + args, capture_output=True,
+                           env=self.env, cwd=self.work)
+        if expect_fail:
+            return p
+        if p.returncode != 0:
+            raise RuntimeError(f'acoustic2d {" ".join(args)}: {p.stderr.decode()}')
+        return p
+
+    def gather(self, args):
+        '''run to a fresh output; the gather as [receiver][sample], and
+        the run's stderr.'''
+        out = self.name('out')
+        p   = self.run(args + [f'out={out}', 'pack=y'])
+        with self.rsf.open(self.work / out) as f:
+            g = np.array(f.array, dtype='=f8').reshape(f.shape)
+        return g, p.stderr.decode()
+
+
+## ---- references, written here from the literature -----------------------
+
+def ricker(t, freq, t0):
+    '''the ricker wavelet of peak frequency freq centred at t0.'''
+    a = (np.pi * freq * (t - t0)) ** 2
+    return (1.0 - 2.0 * a) * np.exp(-a)
+
+
+def ricker_dt(t, freq, t0):
+    '''its time derivative, in closed form.'''
+    a  = (np.pi * freq * (t - t0)) ** 2
+    da = 2.0 * (np.pi * freq) ** 2 * (t - t0)
+    return -da * (3.0 - 2.0 * a) * np.exp(-a)
+
+
+def line_source(t, r, c, rho, freq, t0, nq=1200):
+    '''the pressure of a line source of volume injection rate q(t), a
+    ricker, at the distance r in a homogeneous medium (spec sect. 8,
+    W1): p = rho d/dt [G * q] with the 2-d green's function
+    G = H(t - r/c) / (2 pi sqrt(t^2 - r^2/c^2)). with s the wavelet's
+    own time and s = t - r/c - y^2, the inverse square root goes and
+
+        p(t) = (rho / 2 pi) int_0^Y 2 q'(t - r/c - y^2) / sqrt(y^2 + 2 r/c) dy,
+
+    Y = sqrt(t - r/c), by gauss-legendre.'''
+    x, w = np.polynomial.legendre.leggauss(nq)
+    tau  = np.maximum(t - r / c, 0.0)
+    ymax = np.sqrt(tau)[:, None]
+    y    = 0.5 * ymax * (x[None, :] + 1.0)
+    f    = 2.0 * ricker_dt(tau[:, None] - y * y, freq, t0) / np.sqrt(y * y + 2.0 * r / c)
+    return rho / (2.0 * np.pi) * 0.5 * ymax[:, 0] * (f * w[None, :]).sum(axis=1)
+
+
+def taylor_coef(order):
+    '''the staggered first-derivative weights of a given even order,
+    from the conditions they satisfy: sum_m c_m (2m-1)^(2k+1) is 1 for
+    k = 0 and 0 for k = 1..M-1.'''
+    m   = order // 2
+    odd = 2.0 * np.arange(1, m + 1) - 1.0
+    a   = np.array([odd ** (2 * k + 1) for k in range(m)])
+    rhs = np.zeros(m)
+    rhs[0] = 1.0
+    return np.linalg.solve(a, rhs)
+
+
+def dt_limit(order, c, dx, dz):
+    '''the stability limit in a homogeneous medium.'''
+    return 1.0 / (c * np.abs(taylor_coef(order)).sum() * np.sqrt(dx ** -2 + dz ** -2))
+
+
+def dt_limit_model(order, vel, rho, dx, dz):
+    '''the limit of spec sect. 6 for a model [ix][iz] with no layer:
+    the smaller of the bound over the nodes and the bound over the
+    half points.'''
+    coef = np.abs(taylor_coef(order))
+    m    = len(coef)
+    nx, nz = vel.shape
+    kap  = rho * vel ** 2
+    bx   = np.zeros((nx + 2 * m, nz))
+    bz   = np.zeros((nx, nz + 2 * m))
+    bx[m:m + nx - 1] = 2.0 / (rho[:-1] + rho[1:])
+    bz[:, m:m + nz - 1] = 2.0 / (rho[:, :-1] + rho[:, 1:])
+    kx   = np.zeros((nx + 2 * m, nz))
+    kz   = np.zeros((nx, nz + 2 * m))
+    kx[m:m + nx] = kap
+    kz[:, m:m + nz] = kap
+    sn = np.zeros((nx, nz))
+    sx = np.zeros((nx, nz))
+    sz = np.zeros((nx, nz))
+    for q in range(1, m + 1):
+        sn += coef[q - 1] * ((bx[m - q:m - q + nx] + bx[m + q - 1:m + q - 1 + nx]) / dx ** 2 +
+                             (bz[:, m - q:m - q + nz] + bz[:, m + q - 1:m + q - 1 + nz]) / dz ** 2)
+        sx += coef[q - 1] * (kx[m + q:m + q + nx] + kx[m - q + 1:m - q + 1 + nx])
+        sz += coef[q - 1] * (kz[:, m + q:m + q + nz] + kz[:, m - q + 1:m - q + 1 + nz])
+    ln = 2.0 * coef.sum() * (kap * sn).max()
+    lh = 2.0 * coef.sum() * (dx ** -2 + dz ** -2) * \
+        max((bx[m:m + nx] * sx).max(), (bz[:, m:m + nz] * sz).max())
+    return 2.0 / np.sqrt(min(ln, lh))
+
+
+def peak(a):
+    return np.abs(a).max()
+
+
+## ---- W1: the homogeneous medium against the analytic solution -----------
+
+def test_w1(h):
+    c, rho  = 2000.0, 1300.0
+    dx      = 5.0
+    n       = 241
+    freq    = 12.0
+    t0      = 1.5 / freq
+    dt, nt  = 2.5e-4, 2001
+    src     = (600.0, 600.0)
+    recs    = [(900.0, 600.0), (600.0, 852.5), (812.5, 812.5), (701.3, 388.7)]
+    vel     = h.model(np.full((n, n), c), dx, dx)
+    den     = h.model(np.full((n, n), rho), dx, dx)
+    wav     = h.wavelet(nt, dt, freq, t0)
+    g, err  = h.gather([wav, f'vel={vel}', f'den={den}', f'recs={h.table(recs)}',
+                        f'sx={src[0]}', f'sz={src[1]}', 'order=8'])
+    t       = dt * np.arange(nt)
+    worst   = 0.0
+    for i, (x, z) in enumerate(recs):
+        r   = np.hypot(x - src[0], z - src[1])
+        ref = line_source(t, r, c, rho, freq, t0)
+        e   = peak(g[i] - ref) / peak(ref)
+        worst = max(worst, e)
+        check(f'W1 receiver {i + 1} at r={r:.1f} m against the line source',
+              e < TOL_W1, f'largest error {e:.3e} of the peak, gate {TOL_W1:g}')
+    check('W1 runs without a dispersion line', 'dispersion' not in err, err)
+    note(f'W1: largest error {worst:.2e} of the analytic peak (gate {TOL_W1:g})')
+
+
+## ---- W2: the measured convergence order ----------------------------------
+
+def refinement(h, order, hs, freq, dt, nt, den_value=1.0):
+    '''the traces of one source on grids of spacing hs, coarse to fine,
+    at one time step; the source and receivers lie on nodes of all.'''
+    c     = 2000.0
+    ## every edge is 600 m from the source: nothing the layer returns
+    ## reaches a receiver within the record
+    size  = 1200.0
+    src   = (600.0, 600.0)
+    recs  = [(800.0, 600.0), (760.0, 720.0)]
+    t0    = 1.5 / freq
+    wav   = h.wavelet(nt, dt, freq, t0)
+    out   = []
+    for sp in hs:
+        n   = int(round(size / sp)) + 1
+        vel = h.model(np.full((n, n), c), sp, sp)
+        g, _ = h.gather([wav, f'vel={vel}', f'recs={h.table(recs)}',
+                         f'sx={src[0]}', f'sz={src[1]}', f'order={order}'])
+        out.append(g)
+    t   = dt * np.arange(nt)
+    ref = np.array([line_source(t, np.hypot(x - src[0], z - src[1]), c, den_value, freq, t0)
+                    for x, z in recs])
+    return out, ref
+
+
+def l2(a):
+    return np.sqrt((a ** 2).sum())
+
+
+def test_w2(h):
+    ## against the analytic solution: the error's slope over three grids
+    for order, hs, freq, dt, nt in ((2, (10.0, 5.0, 2.5), 10.0, 1e-4, 4201),
+                                    (4, (20.0, 10.0, 5.0), 10.0, 1e-4, 4201)):
+        g, ref = refinement(h, order, hs, freq, dt, nt)
+        err    = [l2(a - ref) / l2(ref) for a in g]
+        slope  = np.polyfit(np.log(hs), np.log(err), 1)[0]
+        check(f'W2 order={order} converges at its order against the analytic solution',
+              abs(slope - order) < TOL_W2A,
+              f'measured {slope:.3f} from errors {err}, gate {order} +/- {TOL_W2A}')
+        note(f'W2: order={order} measured {slope:.2f} against the analytic solution, '
+             f'errors {err[0]:.2e} {err[1]:.2e} {err[2]:.2e}')
+    ## between successive grids: the time step's error is common and cancels
+    for order, hs, freq, dt, nt in ((6, (20.0, 10.0, 5.0), 10.0, 5e-4, 841),
+                                    (8, (20.0, 10.0, 5.0), 10.0, 5e-4, 841)):
+        g, ref = refinement(h, order, hs, freq, dt, nt)
+        d1     = l2(g[0] - g[1]) / l2(ref)
+        d2     = l2(g[1] - g[2]) / l2(ref)
+        slope  = np.log2(d1 / d2)
+        check(f'W2 order={order} converges above the order below it, between successive grids',
+              order - LOW_W2S < slope < order + TOP_W2S,
+              f'measured {slope:.3f} from differences {d1:.3e} {d2:.3e}, '
+              f'gate {order - LOW_W2S} to {order + TOP_W2S}')
+        note(f'W2: order={order} measured {slope:.2f} between successive grids, '
+             f'differences {d1:.2e} {d2:.2e}')
+
+
+## ---- W3: what the layer sends back ---------------------------------------
+
+def test_w3(h):
+    c      = 2000.0
+    dx     = 10.0
+    freq   = 10.0
+    dt, nt = 1e-3, 801
+    src    = (500.0, 100.0)
+    ## along the top edge: the reflection from it arrives at incidences
+    ## of 0, 31, 45 and 60 degrees
+    recs   = [(500.0, 50.0), (590.0, 50.0), (650.0, 50.0), (760.0, 50.0)]
+    wav    = h.wavelet(nt, dt, freq, 1.5 / freq)
+    small  = h.model(np.full((101, 61), c), dx, dx)
+    ## the same nodes, 900 m further out on every side: 0.8 s at 2000
+    ## m/s is 1600 m, less than the 1800 m to an edge and back
+    large  = h.model(np.full((281, 241), c), dx, dx, ox=-900.0, oz=-900.0)
+    args   = [wav, f'recs={h.table(recs)}', f'sx={src[0]}', f'sz={src[1]}']
+    ref, _ = h.gather(args + [f'vel={large}'])
+    got, _ = h.gather(args + [f'vel={small}'])
+    bare, _ = h.gather(args + [f'vel={small}', 'npml=0'])
+    back   = peak(got - ref) / peak(ref)
+    wall   = peak(bare - ref) / peak(ref)
+    check('W3 the default layer returns less than the gate', back < TOL_W3,
+          f'returns {back:.3e} of the reference peak, gate {TOL_W3:g}')
+    check('W3 an edge with no layer returns what the gate would catch',
+          wall > MIN_W3, f'returns {wall:.3e}, expected more than {MIN_W3:g}')
+    note(f'W3: the default layer returns {back:.2e} of the peak '
+         f'({20 * np.log10(back):.0f} dB; gate {TOL_W3:g}); no layer returns {wall:.2f}')
+
+
+## ---- W4: reciprocity ------------------------------------------------------
+
+def hetero_model(nx, nz, dx):
+    '''a dipping interface and an inclusion, contrasts in c and rho.'''
+    x, z = np.meshgrid(dx * np.arange(nx), dx * np.arange(nz), indexing='ij')
+    vel  = np.full((nx, nz), 1500.0)
+    rho  = np.full((nx, nz), 1000.0)
+    deep = z > 420.0 + 0.25 * x
+    vel[deep], rho[deep] = 3000.0, 2200.0
+    ball = (x - 450.0) ** 2 + (z - 300.0) ** 2 < 90.0 ** 2
+    vel[ball], rho[ball] = 4500.0, 2800.0
+    return vel, rho
+
+
+def test_w4(h):
+    dx       = 10.0
+    vel, rho = hetero_model(121, 101, dx)
+    vfile    = h.model(vel, dx, dx)
+    dfile    = h.model(rho, dx, dx)
+    a, b     = (203.7, 151.2), (871.9, 618.4)
+    wav      = h.wavelet(2001, 5e-4, 8.0, 1.5 / 8.0)
+    for order in (4, 8):
+        base = [wav, f'vel={vfile}', f'den={dfile}', f'order={order}']
+        ab, _ = h.gather(base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}'])
+        ba, _ = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([a])}'])
+        e = peak(ab - ba) / peak(ab)
+        check(f'W4 order={order} source and receiver swapped', e < TOL_W4,
+              f'differ by {e:.3e} of the peak, gate {TOL_W4:g}')
+        note(f'W4: order={order} swapped traces differ by {e:.2e} of the peak '
+             f'(gate {TOL_W4:g})')
+    ## the gate would catch a model the swap does not commute with: the
+    ## two traces are far from equal to one in a different medium
+    homo, _ = h.gather([wav, f'vel={h.model(np.full((121, 101), 1500.0), dx, dx)}',
+                        f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}'])
+    check('W4 the heterogeneous trace is not the homogeneous one',
+          peak(ab / peak(ab) - homo / peak(homo)) > 0.1)
+
+
+## ---- W5: the stability limit ----------------------------------------------
+
+def bounded(g):
+    '''a record that has not grown: finite, and in its last quarter
+    within ten times its largest before. an unstable run grows by
+    orders of magnitude each hundred steps; one between reflecting
+    edges keeps its energy and may peak late.'''
+    n = g.shape[-1]
+    return bool(np.isfinite(g).all()) and \
+        peak(g[..., 3 * n // 4:]) <= 10.0 * peak(g[..., :3 * n // 4])
+
+
+def test_w5(h):
+    c, dx, dz = 2000.0, 10.0, 8.0
+    recs      = h.table([(410.0, 240.0), (150.0, 100.0)])
+    vel       = h.model(np.full((61, 51), c), dx, dz)
+    for order in (2, 4, 8):
+        lim  = dt_limit(order, c, dx, dz)
+        base = [f'vel={vel}', f'recs={recs}', 'sx=300', 'sz=200', f'order={order}']
+        for npml in (0, 10):
+            g, _ = h.gather([h.wavelet(6001, 0.99 * lim, 15.0, 0.1)] + base + [f'npml={npml}'])
+            check(f'W5 order={order} npml={npml} stays bounded 1 percent under the limit',
+                  bounded(g), f'peak {peak(g):.3e}, last quarter {peak(g[..., 4500:]):.3e}')
+        out = h.name('refused')
+        p   = h.run([h.wavelet(101, 1.001 * lim, 15.0, 0.1)] + base + [f'out={out}'],
+                    expect_fail=True)
+        msg = p.stderr.decode()
+        check(f'W5 order={order} is refused 0.1 percent over the limit',
+              p.returncode != 0 and 'past the stability limit' in msg, msg)
+        said = float(msg.split('stability limit ')[1].split(' s')[0]) if 'stability limit ' in msg else 0.0
+        check(f'W5 order={order} names the limit', abs(said / lim - 1.0) < 1e-5,
+              f'says {said!r}, this file computes {lim!r}')
+        check(f'W5 order={order} the refusal leaves no output',
+              not (h.work / out).exists())
+    ## a density contrast: the limit is the spec's bound, under the one
+    ## the velocity alone gives, and the run just under it stays bounded
+    rho = np.full((61, 51), 1000.0)
+    rho[:, 25:] = 100.0
+    den = h.model(rho, dx, dz)
+    for order in (4, 8):
+        lim  = dt_limit_model(order, np.full((61, 51), c), rho, dx, dz)
+        base = [f'vel={vel}', f'den={den}', f'recs={recs}', 'sx=300', 'sz=180',
+                f'order={order}', 'npml=0']
+        p    = h.run([h.wavelet(101, dt_limit(order, c, dx, dz), 15.0, 0.1)] + base +
+                     [f'out={h.name("refused")}'], expect_fail=True)
+        msg  = p.stderr.decode()
+        said = float(msg.split('stability limit ')[1].split(' s')[0]) if 'stability limit ' in msg else 0.0
+        check(f'W5 order={order} a density contrast lowers the limit as the spec says',
+              p.returncode != 0 and abs(said / lim - 1.0) < 1e-5 and
+              lim < dt_limit(order, c, dx, dz),
+              f'says {said!r}, this file computes {lim!r}; {msg}')
+        g, _ = h.gather([h.wavelet(6001, 0.99 * lim, 15.0, 0.1)] + base)
+        check(f'W5 order={order} stays bounded under the lowered limit', bounded(g),
+              f'peak {peak(g):.3e}')
+    note('W5: bounded 1 percent under the limit, refused 0.1 percent over, '
+         'order 2, 4 and 8, with and without a density contrast')
+
+
+## ---- W6: the dispersion line ----------------------------------------------
+
+def test_w6(h):
+    c, dx  = 2000.0, 20.0
+    vel    = h.model(np.full((51, 51), c), dx, dx)
+    recs   = h.table([(700.0, 500.0)])
+    base   = [f'vel={vel}', f'recs={recs}', 'sx=500', 'sz=500', 'order=4']
+    ## a 25 Hz ricker's spectrum reaches 1 percent of its peak near
+    ## 69 Hz: 29 m of wavelength on a 20 m grid
+    _, err = h.gather([h.wavelet(401, 1e-3, 25.0, 0.06)] + base)
+    check('W6 a coarse grid is warned of', 'points per shortest wavelength' in err, err)
+    if 'grid has ' in err:
+        said = float(err.split('grid has ')[1].split(' points')[0])
+        fmax = float(err.split(' m/s at ')[1].split(' Hz')[0])
+        w    = np.array(h.rsf.open(h.work / f'ricker{h.n - 1}.rsf').array, dtype='=f8').ravel()
+        amp  = np.abs(np.fft.rfft(w))
+        top  = np.nonzero(amp >= 0.01 * amp.max())[0].max() / (len(w) * 1e-3)
+        check('W6 the frequency it names is the spectrum at 1 percent of its peak',
+              abs(fmax - top) < 1e-6 * top + 1e-9, f'says {fmax}, this file finds {top}')
+        check('W6 the points per wavelength it names are the count',
+              abs(said - c / (top * dx)) < 0.01 * said, f'says {said}, count {c / (top * dx)}')
+    _, err = h.gather([h.wavelet(1201, 1e-3, 5.0, 0.3)] + base)
+    check('W6 a fine grid is not warned of', err.strip() == '', err)
+    note('W6: the dispersion line is printed on a coarse grid and absent on a fine one')
+
+
+## ---- W7: the loop is linear and time-invariant -----------------------------
+
+def test_w7(h):
+    dx       = 10.0
+    vel, rho = hetero_model(81, 71, dx)
+    vfile    = h.model(vel, dx, dx)
+    dfile    = h.model(rho, dx, dx)
+    nt, dt   = 1201, 5e-4
+    t        = dt * np.arange(nt)
+    q1       = ricker(t, 10.0, 0.15)
+    q2       = ricker(t, 18.0, 0.10)
+    ## a first sample of exactly zero, so that a delayed copy is the
+    ## same wavelet later and not one with a different first step
+    q1[0]    = 0.0
+    s1, s2   = (203.7, 151.2), (611.0, 80.0)
+    recs     = h.table([(700.0, 600.0), (333.3, 444.4), (100.0, 50.0)])
+    base     = [f'vel={vfile}', f'den={dfile}', f'recs={recs}', 'order=6']
+    one      = [f'sx={s1[0]}', f'sz={s1[1]}']
+    g1, _    = h.gather([h.traces(q1, dt)] + base + one)
+    g2, _    = h.gather([h.traces(q2, dt)] + base + one)
+    g12, _   = h.gather([h.traces(2.0 * q1 - 3.0 * q2, dt)] + base + one)
+    e = peak(g12 - (2.0 * g1 - 3.0 * g2)) / peak(g12)
+    check('W7 the gather is linear in the wavelet', e < TOL_W7, f'{e:.3e}')
+    ## two sources from a two-trace wavelet, against the single runs
+    gb, _    = h.gather([h.traces(q2, dt)] + base + [f'sx={s2[0]}', f'sz={s2[1]}'])
+    both, _  = h.gather([h.traces(np.array([q1, q2]), dt)] + base +
+                        [f'srcs={h.table([s1, s2])}'])
+    e2 = peak(both - (g1 + gb)) / peak(both)
+    check('W7 two sources give the sum of the single-source gathers', e2 < TOL_W7,
+          f'{e2:.3e}')
+    ## one trace fired at both sources
+    same, _  = h.gather([h.traces(q1, dt)] + base + [f'srcs={h.table([s1, s2])}'])
+    ga, _    = h.gather([h.traces(q1, dt)] + base + [f'sx={s2[0]}', f'sz={s2[1]}'])
+    e3 = peak(same - (g1 + ga)) / peak(same)
+    check('W7 one trace is fired at every source', e3 < TOL_W7, f'{e3:.3e}')
+    ## a delay of k samples is a delay of k samples, bit for bit
+    k        = 37
+    late     = np.concatenate([np.zeros(k), q1[:-k]])
+    gl, _    = h.gather([h.traces(late, dt)] + base + one)
+    check('W7 a wavelet delayed by k samples delays the gather by k samples',
+          np.array_equal(gl[:, k:], g1[:, :-k]) and not gl[:, :k].any(),
+          f'largest difference {peak(gl[:, k:] - g1[:, :-k]):.3e}')
+    ## the output's origin is the wavelet's
+    go, _    = h.gather([h.traces(q1, dt, o1=-0.25)] + base + one)
+    check('W7 a shifted time origin changes no sample', np.array_equal(go, g1))
+    ## jt= keeps every jt-th sample of the full gather
+    gj, _    = h.gather([h.traces(q1, dt)] + base + one + ['jt=7'])
+    check('W7 jt= keeps every jt-th sample exactly', np.array_equal(gj, g1[:, ::7]),
+          f'shapes {gj.shape} {g1[:, ::7].shape}')
+    note(f'W7: linear to {max(e, e2, e3):.1e} of the peak (gate {TOL_W7:g}); a delay '
+         f'and jt= are exact')
+
+
+def test_w7_header(h):
+    '''the output's axes: the wavelet's time axis, decimated, and one
+    trace per receiver.'''
+    vel  = h.model(np.full((41, 31), 2000.0), 10.0, 10.0)
+    recs = h.table([(100.0, 100.0), (200.0, 150.0), (300.0, 200.0)])
+    wav  = h.traces(ricker(1e-3 * np.arange(301) - 0.25, 15.0, -0.15), 1e-3, o1=-0.25)
+    out  = h.name('hdr')
+    h.run([wav, f'vel={vel}', f'recs={recs}', 'sx=200', 'sz=100', 'jt=4',
+           f'out={out}', 'pack=y'])
+    text = (h.work / out).read_bytes().split(b'\x0c')[0].decode(errors='replace')
+    for want in ('n1=76', 'd1=0.004', 'o1=-0.25', 'n2=3', '# acoustic2d'):
+        check(f'W7 the output header holds {want}', want in text, text)
+
+
+## ---- W8: the refusals -------------------------------------------------------
+
+def test_w8(h):
+    c, dx  = 2000.0, 10.0
+    vel    = h.model(np.full((41, 31), c), dx, dx)
+    den    = h.model(np.full((41, 31), 1000.0), dx, dx)
+    recs   = h.table([(100.0, 100.0)])
+    wav    = h.wavelet(201, 1e-3, 15.0, 0.1)
+    ok     = [wav, f'vel={vel}', f'recs={recs}', 'sx=200', 'sz=100']
+    bad_v  = np.full((41, 31), c)
+    bad_v[7, 3] = -1.0
+    nan_d  = np.full((41, 31), 1000.0)
+    nan_d[2, 2] = np.nan
+    cases = [
+        ('no vel=',                 [wav, f'recs={recs}', 'sx=200', 'sz=100'],            'vel= must be given'),
+        ('no recs=',                [wav, f'vel={vel}', 'sx=200', 'sz=100'],               'recs= must be given'),
+        ('no source',               [wav, f'vel={vel}', f'recs={recs}'],                   'the source is srcs='),
+        ('srcs= and sx=',           ok + [f'srcs={recs}'],                                 'the source is srcs='),
+        ('sx= alone',               [wav, f'vel={vel}', f'recs={recs}', 'sx=200'],         'sx= and sz= go together'),
+        ('an odd order',            ok + ['order=5'],                                      'order=5 must be even'),
+        ('order past 16',           ok + ['order=18'],                                     'order=18 must be even'),
+        ('a negative npml',         ok + ['npml=-1'],                                      'npml=-1 must be'),
+        ('pmlr at 1',               ok + ['pmlr=1'],                                       'pmlr=1 must lie between 0 and 1'),
+        ('jt at 0',                 ok + ['jt=0'],                                         'jt=0 must be at least 1'),
+        ('a source outside',        [wav, f'vel={vel}', f'recs={recs}', 'sx=401', 'sz=100'], 'source 1 at x=401 z=100 is outside the model'),
+        ('a receiver outside',      [wav, f'vel={vel}', f'recs={h.table([(100.0, 100.0), (50.0, 301.0)])}', 'sx=200', 'sz=100'], 'receiver 2 at x=50 z=301 is outside the model'),
+        ('a negative velocity',     [wav, f'vel={h.model(bad_v, dx, dx)}', f'recs={recs}', 'sx=200', 'sz=100'], 'vel= holds a value that is not positive and finite, at sample 4 of axis 1 and 8 of axis 2'),
+        ('a density that is nan',   ok + [f'den={h.model(nan_d, dx, dx)}'],                'den= holds a value that is not positive and finite'),
+        ('a density on another grid', ok + [f'den={h.model(np.full((41, 31), 1000.0), dx, 5.0)}'], 'den= must have the shape and the sampling of vel='),
+        ('a 1-d model',             [wav, f'vel={wav}', f'recs={recs}', 'sx=200', 'sz=100'], 'vel= must be a 2-d model'),
+        ('a table that is not n1=2', [wav, f'vel={vel}', f'recs={vel}', 'sx=200', 'sz=100'], 'recs= must be a float table, n1=2'),
+        ('two wavelet traces, one source', [h.traces(np.ones((2, 50)), 1e-3)] + ok[1:],   'the wavelet holds 2 traces for 1 sources'),
+        ('a wavelet of one sample', [h.traces(np.ones((1, 1)), 1e-3)] + ok[1:],           'at least two samples'),
+        ('a wavelet of zeros',      [h.traces(np.zeros((1, 50)), 1e-3)] + ok[1:],         'the wavelet is all zeros'),
+        ('a model smaller than the order', [wav, f'vel={h.model(np.full((41, 5), c), dx, dx)}', f'recs={h.table([(100.0, 20.0)])}', 'sx=200', 'sz=20', 'order=8'], 'fewer than order=8 on an axis'),
+        ('a run past mem=',         ok + ['mem=1e-6'],                                     'more than the'),
+        ('a parameter it does not have', ok + ['device=cpu'],                              "no option named 'device'"),
+    ]
+    for name, args, want in cases:
+        out = h.name('refused')
+        p   = h.run(args + [f'out={out}'], expect_fail=True)
+        msg = p.stderr.decode()
+        check(f'W8 {name} is refused', p.returncode != 0 and want in msg,
+              f'exit {p.returncode}, stderr: {msg}')
+        check(f'W8 {name} leaves no output', not (h.work / out).exists())
+    ## a wavelet that starts with a step is warned of, and the run goes on
+    g, err = h.gather([h.traces(np.ones((1, 50)), 1e-3)] + ok[1:])
+    check('W8 a wavelet that is not at rest is warned of',
+          'switched on with a step' in err and np.isfinite(g).all(), err)
+    note(f'W8: {len(cases)} refusals, each with its message and no output left')
+
+
+GATES = [('W1', test_w1), ('W2', test_w2), ('W3', test_w3), ('W4', test_w4),
+         ('W5', test_w5), ('W6', test_w6), ('W7', test_w7), ('W7', test_w7_header),
+         ('W8', test_w8)]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--build', required=True, help='the build directory')
+    ap.add_argument('--core',  required=True, help='the core checkout')
+    ap.add_argument('--only',  default='',    help='gates to run, comma-separated')
+    args = ap.parse_args()
+    only = {s for s in args.only.split(',') if s}
+    with tempfile.TemporaryDirectory(prefix='gb_wave_') as work:
+        h = harness(args.build, args.core, work)
+        for name, fn in GATES:
+            if not only or name in only:
+                fn(h)
+    if fails:
+        print(f'acoustic2d gates: {len(fails)} of {checks} checks FAILED',
+              file=sys.stderr)
+        return 1
+    print(f'acoustic2d gates: {checks} checks, 0 failed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
