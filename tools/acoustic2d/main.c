@@ -72,6 +72,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
 {
     gb_args         a;
     gb_error        e;
+    gb_device       dev;
     gb_file        *in = NULL, *out = NULL, *fv = NULL, *fd = NULL;
     acoustic2d_job  j;
     acoustic2d_plan p;
@@ -82,7 +83,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
     const char     *vpath, *dpath, *spath, *rpath;
     double          fpeak = 0.0, fmax = 0.0, wmax = 0.0, o1, kh, eps;
     int64_t         budget, need, total;
-    int             have_plan = 0, have_xz, nto, i, rc = 0;
+    int             have_plan = 0, have_xz, nto, i, cuda = 0, rc = 0;
     char            msg[256];
 
     gb_error_clear(&e);
@@ -109,6 +110,13 @@ int gb_tool_acoustic2d(int argc, char **argv)
         return rc;
     }
 
+#ifdef GB_WITH_CUDA
+    /* a card counts only when this build runs on it */
+    gbcli_device_probe = acoustic2d_cuda_probe;
+#endif
+    if (gbcli_device_select(&a, &dev) != 0) { rc = 1; goto done; }
+    cuda = dev == GB_DEVICE_CUDA;
+
     vpath   = gbcli_str  (&a, "vel",   NULL);
     dpath   = gbcli_str  (&a, "den",   NULL);
     spath   = gbcli_str  (&a, "srcs",  NULL);
@@ -117,6 +125,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
     j.npml  = gbcli_int  (&a, "npml",  20);
     j.pmlr  = gbcli_float(&a, "pmlr",  1e-6);
     j.jt    = gbcli_int  (&a, "jt",    1);
+    j.flush = gbcli_bool (&a, "flush", 1);
     have_xz = gbcli_has(&a, "sx") || gbcli_has(&a, "sz");
 
     if (vpath == NULL) {
@@ -231,12 +240,13 @@ int gb_tool_acoustic2d(int argc, char **argv)
 
     /* the need against mem=, before anything large is held */
     nto  = (j.nt - 1) / j.jt + 1;
-    need = acoustic2d_need(&j, dpath != NULL, nto);
+    need = acoustic2d_need(&j, dpath != NULL, nto, cuda);
     if (need > budget) {
-        fprintf(stderr, PROG ": the run holds %.3g GB (the model, six arrays "
+        fprintf(stderr, PROG ": the run holds %.3g GB (the model, %s arrays "
                 "on the padded grid, the wavelet and the gather), more than "
                 "the %.3g GB of mem=; raise mem= or run on a smaller model\n",
-                (double)need / 1073741824.0, (double)budget / 1073741824.0);
+                (double)need / 1073741824.0, cuda ? "three" : "six",
+                (double)budget / 1073741824.0);
         rc = 1;
         goto done;
     }
@@ -347,7 +357,13 @@ int gb_tool_acoustic2d(int argc, char **argv)
         goto done;
     }
 
-    if (acoustic2d_cpu_run(&p, gather, msg, sizeof msg) != 0) {
+#ifdef GB_WITH_CUDA
+    i = cuda ? acoustic2d_cuda_run(&p, gather, msg, sizeof msg)
+             : acoustic2d_cpu_run (&p, gather, msg, sizeof msg);
+#else
+    i = acoustic2d_cpu_run(&p, gather, msg, sizeof msg);
+#endif
+    if (i != 0) {
         rc = fail_msg(msg);
         goto done;
     }

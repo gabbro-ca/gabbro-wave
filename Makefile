@@ -34,13 +34,19 @@
 ##     make core-tools                 build the core's own tools too,
 ##                                     linked into $(BUILD) for examples
 ##     make examples                   run every tool.toml example
+##     make GB_WITH_CUDA=1             also compile the .cu backends with
+##                                     nvcc (default BUILD=build-cuda);
+##                                     CUDA_ARCH= the cubins, CUDA_PTX=
+##                                     the PTX (their highest), and
+##                                     CUDA_LIBDIR= the runtime's lib
+##     make agreement                  the cuda build, then the gates
+##                                     with W9, the cpu/gpu agreement gate
 ##     make clean
 
 CC     ?= cc
 PYTHON ?= python3
 CORE   ?= build-core
 WERROR ?=
-BUILD  ?= build
 
 ## a CORE that is not a core checkout fails here by name, before the
 ## sed below would print its own errors; make clean needs no core.
@@ -50,6 +56,27 @@ $(error set CORE=<core checkout>: '$(CORE)' holds no meta/project.toml; check ou
 endif
 endif
 
+## the device story: GB_WITH_CUDA=1 compiles every tool's .cu with
+## nvcc, links the cuda runtime, and defines GB_WITH_CUDA for the C
+## (which turns --describe's cuda_built true and installs the probe).
+## without it the build is exactly the cpu build. the toolchain is the
+## 12.x line (core docs/design/cuda-toolchain-pin.md): sm_70 for the
+## V100s, sm_75 for the development card, sm_80 for the A100s, and
+## beside those cubins the PTX of the highest (CUDA_PTX), which the
+## driver compiles at load for a newer card. nvcc's host side is c++,
+## so the cuda build needs g++ (or another c++ compiler) beside nvcc.
+## NVCCFLAGS= on the command line adds to the flags below, and
+## CUDA_LIBDIR names the runtime's directory when it is not
+## $(CUDA_HOME)/lib64 (a conda or pixi toolkit has lib).
+GB_WITH_CUDA ?=
+NVCC         ?= nvcc
+CUDA_ARCH    ?= 70 75 80
+ifeq ($(GB_WITH_CUDA),1)
+BUILD ?= build-cuda
+else
+BUILD ?= build
+endif
+
 WARN  = -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes
 OPT  ?= -O2 -g
 CSTD  = -std=c99
@@ -57,9 +84,13 @@ CSTD  = -std=c99
 ## the sibling's own sources are time loops over a grid, and gcc
 ## vectorizes them at -O3 and not at -O2: the 2-D acoustic loop ran
 ## 2.4 times faster at order 8 on gcc 13 and wrote the same bytes
-## (no flag here relaxes the arithmetic). the core's sources keep
-## OPT, the flags the core builds them with.
-KERNEL_OPT ?= -O3
+## (no flag here relaxes the arithmetic). -ffp-contract=off says what
+## gcc does anyway under -std=c99 and clang does not: no multiply is
+## fused with an add, so every compiler does the arithmetic the cuda
+## backend is built to (--fmad=false, below), operation for
+## operation. the core's sources keep OPT, the flags the core builds
+## them with.
+KERNEL_OPT ?= -O3 -ffp-contract=off
 
 ifeq ($(WERROR),1)
 WARN += -Werror
@@ -77,6 +108,24 @@ endif
 
 CFLAGS += $(CSTD) $(OPT) $(WARN)
 LDLIBS += -lm
+
+## --fmad=false: nvcc fuses a multiply and an add into one rounding
+## unless told not to, and gcc under -std=c99 never does. with it off
+## the card does the cpu's arithmetic operation for operation, which
+## is what holds the two backends closest (docs/specs/acoustic2d-v1.md
+## sect. 10 has the measure of both settings).
+ifeq ($(GB_WITH_CUDA),1)
+CUDA_HOME   ?= $(shell dirname $$(dirname $$(command -v $(NVCC))))
+CUDA_LIBDIR ?= $(CUDA_HOME)/lib64
+CUDA_PTX    ?= $(shell printf '%s\n' $(CUDA_ARCH) | sort -n | tail -n 1)
+CPPFLAGS    += -DGB_WITH_CUDA
+NVCC_BASE    = -O2 -g -std=c++14 --fmad=false -Wno-deprecated-gpu-targets \
+               $(foreach a,$(CUDA_ARCH),-gencode arch=compute_$(a),code=sm_$(a)) \
+               -gencode arch=compute_$(CUDA_PTX),code=compute_$(CUDA_PTX) \
+               -Xcompiler -Wall,-Wextra$(if $(findstring 1,$(WERROR)),$(comma)-Werror,)
+LDLIBS      += -L$(CUDA_LIBDIR) -Wl,-rpath,$(CUDA_LIBDIR) -lcudart -lstdc++
+endif
+comma = ,
 
 ## the project name and cli prefix are the core's, read from its one
 ## file that states them, exactly as the core build reads them.
@@ -101,17 +150,23 @@ include src/cli/tools.mk
 
 ## a tool is every .c in its directory: main.c, the shared core that
 ## builds its plan, and the cpu backend beside them (the device
-## story). src/wave holds what the engines share.
+## story); under GB_WITH_CUDA, every .cu too. src/wave holds what the
+## engines share.
 OWN_SRC = src/cli/main.c src/cli/tools.c $(wildcard src/wave/*.c) \
           $(foreach t,$(TOOL_NAMES),$(wildcard tools/$(t)/*.c))
+CU_SRC  =
+ifeq ($(GB_WITH_CUDA),1)
+CU_SRC  = src/cli/cuda_probe.cu \
+          $(foreach t,$(TOOL_NAMES),$(wildcard tools/$(t)/*.cu))
+endif
 
 CORE_OBJ = $(CORE_SRC:$(CORE)/%.c=$(BUILD)/core/%.o)
-OWN_OBJ  = $(OWN_SRC:%.c=$(BUILD)/%.o)
+OWN_OBJ  = $(OWN_SRC:%.c=$(BUILD)/%.o) $(CU_SRC:%.cu=$(BUILD)/%.o)
 
 BIN  = $(BUILD)/$(CLI_PREFIX)wave
 LINK = $(TOOL_NAMES:%=$(BUILD)/$(CLI_PREFIX)%)
 
-.PHONY: all gen check core-pin test core-tools examples clean
+.PHONY: all gen check core-pin test agreement core-tools examples clean
 
 all: $(BIN) $(LINK)
 
@@ -130,6 +185,15 @@ $(BUILD)/core/%.o: $(CORE)/%.c
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(NAME_DEFS) $(CFLAGS) $(KERNEL_OPT) -c $< -o $@
+
+## nvcc takes the -I and -D flags and its own dependency switch; the
+## host side is c++, so the c99 flags stay off it. the caller's
+## NVCCFLAGS come after the Makefile's own, which a command-line
+## NVCCFLAGS= would otherwise replace whole.
+$(BUILD)/%.o: %.cu
+	@mkdir -p $(dir $@)
+	$(NVCC) $(filter -I% -D%,$(CPPFLAGS)) $(NAME_DEFS) $(NVCC_BASE) \
+	    $(NVCCFLAGS) -MMD -c $< -o $@
 
 ## the registry is generated by the core's codegen against this tree
 ## (ADR 0014: no script copies), and the check is the same gate the
@@ -167,8 +231,10 @@ core-pin:
 	         "$$sha ($$tag)" >&2; exit 1; fi; \
 	echo "core-pin: $(CORE) is at $$sha, the commit $$tag names"
 
-## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W8,
-## against references computed in numpy inside the test. a CORE off
+## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W9,
+## against references computed in numpy inside the test; W9, the
+## cpu/gpu agreement gate, runs when the build carries the cuda
+## backend and a card is visible, and says out loud when it skips. a CORE off
 ## the pin is warned about first, not refused: the gates may run
 ## against an integration checkout, but never silently. the tests
 ## make their wavelets with the core's own tool, so the core's tools
@@ -178,6 +244,14 @@ test: all core-tools
 	    echo "test: warning: $(CORE) is not at the pin $(PIN_FILE) names;" \
 	         "the gates run against it anyway (make core-pin says why)" >&2
 	@$(PYTHON) -B tests/test_acoustic2d.py --build $(BUILD) --core $(CORE)
+
+## W9, the cpu/gpu agreement gate (spec sect. 10): the cuda build,
+## then the suite against it, in which a skipped W9 is a failure.
+agreement:
+	@$(MAKE) CORE=$(CORE) GB_WITH_CUDA=1 BUILD=build-cuda all
+	@$(MAKE) CORE=$(CORE) GB_WITH_CUDA=1 BUILD=build-cuda core-tools
+	@$(PYTHON) -B tests/test_acoustic2d.py --build build-cuda --core $(CORE) \
+	    --require-cuda
 
 ## the core's own tools, built in the core checkout and linked here so
 ## the examples and the tests (which pipe through spike and wavelet)

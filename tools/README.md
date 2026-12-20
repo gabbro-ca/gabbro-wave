@@ -1,6 +1,6 @@
 # Tools
 
-Updated 2026-12-19 16:56 MST
+Updated 2026-12-19 17:18 MST
 
 One directory per tool, each with a `tool.toml`, the same registry
 pattern as the core: the toml is the single source of truth and the
@@ -17,13 +17,19 @@ whole manual, references included):
 
 | tool | what it does | backends | spec | what the tests hold it to |
 |---|---|---|---|---|
-| `acoustic2d` | the pressure gather of line sources in a 2-D acoustic medium of velocity and density, by staggered finite differences of order 2 to 16 with a convolutional perfectly matched layer; sources and receivers by coordinate | cpu | `docs/specs/acoustic2d-v1.md` | the gates W1 to W8 of the spec: the analytic line-source solution, the measured convergence order, the layer's reflection, reciprocity, the stability limit, the dispersion line, linearity and time invariance, the refusals |
+| `acoustic2d` | the pressure gather of line sources in a 2-D acoustic medium of velocity and density, by staggered finite differences of order 2 to 16 with a convolutional perfectly matched layer; sources and receivers by coordinate | cpu, cuda | `docs/specs/acoustic2d-v1.md` | the gates W1 to W9 of the spec: the analytic line-source solution, the measured convergence order, the layer's reflection, reciprocity, the stability limit, the dispersion line, linearity and time invariance, the refusals, and W9, the cpu/gpu agreement gate |
 
 Building needs a core checkout at the pin (`README.md`, Building).
 Each file of a tool has one job: `main.c` is the command line and the
 refusals, `<tool>_plan.c` builds the plan every backend runs (the
 coefficients, the padded model, the layer, the stencils, the stability
-limit), and `<tool>_cpu.c` is the reference time loop, written as
-separate linear operators (the spec's sect. 9 says why). Every
+limit), `<tool>_cpu.c` is the reference time loop, written as
+separate linear operators (the spec's sect. 9 says why), and
+`<tool>_cuda.cu` is the same loop on the card, one kernel per
+operator, compiled only under `GB_WITH_CUDA=1`. A tool with two
+backends takes `device=` (`auto`, `cpu`, `cuda`), and where a card is
+present the agreement gate (`make agreement`) holds the card to the
+cpu at one part in ten thousand, and to the same bytes under
+`flush=n`. Every
 `tool.toml` example runs in ci and prints what it says it prints
 (`make examples`).

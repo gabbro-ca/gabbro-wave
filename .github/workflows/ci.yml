@@ -20,8 +20,8 @@
 ## tag resolves elsewhere. gabbro-passive's ci.yml is the pattern;
 ## this one carries its gates, its build job (the registry current,
 ## the build with warnings as errors, the gates of the spec, the
-## examples) and its sign-off check. the card job comes with the
-## first cuda backend.
+## examples), its card job (the cuda build and the cpu/gpu agreement
+## gate) and its sign-off check.
 ##
 ## the core is private, so the cross-repo checkout needs a read
 ## token: the CORE_READ_TOKEN secret (a fine-grained PAT with
@@ -210,7 +210,9 @@ jobs:
         run: make WERROR=1
 
       ## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W8,
-      ## each against a reference computed in numpy inside the test.
+      ## each against a reference computed in numpy inside the test,
+      ## and of W9 the part that needs no card (device=auto says once
+      ## that it fell back, device=cuda refuses before any output).
       ## make test builds the core's tools first: the gates fire the
       ## core's own wavelet.
       - name: the gates hold
@@ -220,6 +222,60 @@ jobs:
       ## prints, with the core's own tools built for the pipelines.
       - name: the examples run
         run: make examples
+
+  ## W9, the cpu/gpu agreement gate (docs/specs/acoustic2d-v1.md
+  ## sect. 10, the core's device story sect. 3): the cuda build with
+  ## the 12.x toolkit the core pins, then the suite against it, which
+  ## runs W9 on the runner's card and fails if it would skip. pinned to
+  ## ubuntu24, the runner with the card and nvcc on its path. it runs
+  ## only while the repository is private, as the passive sibling's
+  ## does (the maintainer's ruling of 2026-11-10): on a public
+  ## repository a fork's pull request can bring a workflow of its own
+  ## to any runner attached, so once public the gate is run on main
+  ## alone, from a machine with a card, by make agreement.
+  agreement:
+    name: cpu/gpu agreement at the core pin
+    if: github.event.repository.private && !inputs.hosted
+    runs-on: [self-hosted, Linux, ubuntu24]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: read the core pin
+        id: pin
+        run: |
+          read -r tag sha < meta/CORE_PIN
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: check out the core at the pin
+        uses: actions/checkout@v5
+        with:
+          repository: gabbro-ca/gabbro
+          ref: ${{ steps.pin.outputs.sha }}
+          path: build-core
+          fetch-depth: 0
+          token: ${{ secrets.CORE_READ_TOKEN || github.token }}
+
+      - name: the core the agreement gate ran at
+        run: |
+          git -C build-core rev-parse HEAD
+          make core-pin
+
+      - name: a fresh venv with numpy
+        run: |
+          python3 -m venv --clear build-venv
+          build-venv/bin/python -m pip install --quiet -c build-core/meta/ci-constraints.txt numpy
+          echo "$PWD/build-venv/bin" >> "$GITHUB_PATH"
+
+      - name: the toolchain and the card are present
+        run: nvcc --version && nvidia-smi -L
+
+      ## every target architecture of the pin compiles, warnings as
+      ## errors, so a silent loss of sm_70 fails here.
+      - name: the cuda build, warnings as errors
+        run: make GB_WITH_CUDA=1 WERROR=1
+
+      - name: the gates and the agreement gate
+        run: make agreement
 
   ## ruling 32 of the core's critic review of 2026-09-26: "merges need
   ## a sign-off, and ci checks pushes too", and "never add Claude as a

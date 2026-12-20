@@ -1,6 +1,6 @@
 # 2-D acoustic finite differences: spec, v1
 
-Updated 2026-12-19 16:56 MST
+Updated 2026-12-19 17:18 MST
 
 **Status: spec, written 2026-12-19 before any code here**, per the
 spec-before-code rule (`CONTRIBUTING.md`). *Amended 2026-12-19 16:56
@@ -8,7 +8,10 @@ MST, the day the cpu tool and its gates were built: the stability
 limit of sect. 6 became the smaller of two bounds after a numerical
 check, the gates of sect. 8 carry their measured values, and W2's gate
 for orders 6 and 8 and W7's wording were restated from what was
-measured; each change is marked where it was made.* It governs the tool
+measured; each change is marked where it was made. Amended 2026-12-19 17:18 MST
+with the cuda backend, item 2: sect. 10 carries what was built and
+measured, and the denormal flush of sect. 3 became the parameter
+`flush=`.* It governs the tool
 `acoustic2d`, item 1 of phase 11's order of work (the core's ADR
 0070), and its CUDA backend, item 2 (sect. 10). The engine is the one
 the core's ADR 0079 builds full-waveform inversion on, and sect. 9
@@ -90,8 +93,8 @@ Parameters: `order=4` (the spatial order, even, 2 to 16), `npml=20`
 (cells of absorbing layer on each side; 0 leaves the reflecting edge
 of sect. 3), `pmlr=1e-6` (the layer's theoretical
 reflection coefficient at normal incidence, sect. 5), `jt=1`, `mem=`
-(the gigabytes the run may hold, sect. 7) and the universal
-`verbose=`. Item 2 adds `device=` (sect. 10).
+(the gigabytes the run may hold, sect. 7), `flush=y` (sect. 3),
+`device=auto` (sect. 10) and the universal `verbose=`.
 
 The output's history line is the core's stamp (the tool, its version,
 every parameter as typed, and the inputs), so the file says how it was
@@ -156,16 +159,28 @@ sect. 4's.
 single precision, as the files are; the setup (the coefficients, the
 layer's profiles, the weights, the limits) is computed in double.
 
-On x86 the cpu time loop runs with denormal arithmetic off: a value
-below the smallest normal single, $1.2\times10^{-38}$, is zero. The
-numerical precursor that runs ahead of a wavefront decays through
-that range, x86 does arithmetic on it some hundred times slower, and
-a 500-step run on a 341 by 341 grid took 3.1 s with it and 1.1 s
-without. Nothing a gate measures changes. Other processors pay no
-such cost and keep their default, so two machines can differ in
-samples that small and in the rounding of the rest; one machine
-writes the same bytes every time. *Added 2026-12-19 16:56 MST, from
-the first run on a Linux x86 machine.*
+**Denormal numbers, `flush=`.** The numerical precursor that runs
+ahead of a wavefront decays through the numbers below the smallest
+normal single, $1.2\times10^{-38}$, and an x86 processor does
+arithmetic on those some hundred times slower. With `flush=y`, the
+default, the cpu time loop on x86 takes them as zero (the processor's
+flush-to-zero and denormals-are-zero modes, set for the loop and
+restored after it). With `flush=n` it keeps them, as IEEE 754 has it.
+Other processors and the card pay no such cost, and `flush=` changes
+nothing there.
+
+What it buys and what it costs, measured on agirard-gpu (an i7-9750H,
+gcc 13.3) on a 1001 by 1001 model over 2000 steps: 15.6 s against
+21.0 s at order 4, and 20.8 s against 34.8 s at order 8. The gather
+moves by rounding alone, $5\times10^{-7}$ of its largest value on
+the fixture that measures it (W9), because a flushed number changes
+the last bit of what is later computed from it, as any change of
+rounding does. `flush=` is on the command line, so it is in the
+output's history line: a file says which arithmetic made it. *The
+flush was added 2026-12-19 from the first run on a Linux x86 machine,
+and became a parameter the same day, 2026-12-19 17:18 MST, when the cuda backend
+showed what it costs: under `flush=n` the two backends write the same
+bytes (sect. 10).*
 
 ## 4. Sources and receivers by coordinate
 
@@ -412,7 +427,7 @@ each when the gate first passes.
   zero is, once delayed, a different wavelet at its first step.*
 - **W8, the refusals** of sect. 6, each leaving no output behind.
 
-Item 2 adds **W9**, the cpu/cuda agreement gate (sect. 10).
+**W9**, the cpu/cuda agreement gate, is sect. 10's.
 
 ## 9. The adjoint, later
 
@@ -474,20 +489,69 @@ and restore.
 ## 10. The CUDA backend (item 2)
 
 One tool, two backends, as `gabbro-passive` does it (the core's
-`docs/design/gpu-device-story.md`): the `tool.toml` gains a `[device]`
+`docs/design/gpu-device-story.md`): the `tool.toml` has a `[device]`
 table and with it `device=auto|cpu|cuda`. Everything of sect. 3 to 6
 that is not the time loop (the coefficients, the profiles, the
 weights, the limits, the refusals) is one shared file that both
-backends call; a backend is the time loop and the movement of memory.
-The cpu backend is the reference.
+backends call, `acoustic2d_plan.c`; a backend is the time loop and
+the movement of memory. The cpu backend is the reference.
 
-**W9, the agreement gate:** on the fixtures of W1, W3 and W4 the cuda
-gather agrees with the cpu gather to **$10^{-4}$** of the gather's
-largest value. It runs wherever a card exists (`make agreement`) and
-says out loud when it skips; `--require-cuda` makes a skip a failure.
-Both backends compute in single precision; they differ in the order
-of the sums and in fused multiply-adds, which is what the tolerance
-covers.
+*Built 2026-12-19, 2026-12-19 17:18 MST* (`acoustic2d_cuda.cu`):
+
+- **One kernel per operator of the cpu loop**, each with that
+  operator's arithmetic in that operator's order: the two half steps,
+  the layer's correction to each along $x$ and along $z$, the
+  injection, the sampling. The plan is built on the host and copied
+  to the card; the fields and the layer's memory variables live on
+  the card, and the gather comes back once, at the end.
+- **Every element is written by one thread**, so a run on the card
+  repeats to the bit. The injection is where two threads could meet,
+  since the stencils of two sources can share a node: its table is
+  laid out by node, each node summing its sources in the order the
+  cpu adds them.
+- **No fused multiply-add on either side.** nvcc fuses a multiply and
+  an add into one rounding unless told not to (`--fmad=false`); gcc
+  under `-std=c99` never fuses, and clang is told the same
+  (`-ffp-contract=off`). The card then does the cpu's arithmetic
+  operation for operation. Fusing would be 3 to 6 percent faster on
+  the card (2.28 s against 2.43 s at order 4 on a 1001 by 1001 model
+  over 2000 steps) and would move the gather by
+  $5\times10^{-7}$ to $9\times10^{-7}$ of its largest value.
+- **A card counts only when the build runs on it.** The probe asks
+  the runtime for every kernel's image on device 0; a card of an
+  architecture left out of `CUDA_ARCH` is named with the remedy, not
+  run. A run larger than the card's free memory is refused with both
+  numbers.
+- `device=auto` takes the card when one is usable and otherwise runs
+  the cpu with one stderr line saying why; `device=cuda` refuses
+  without one, before any output exists; `device=cpu` says nothing.
+
+**W9, the agreement gate.** On the fixtures of W1, W3 (with the layer
+and without) and W4 (orders 4 and 8, both directions), and on twelve
+sources that share nodes, each with its own trace, under `jt=3`:
+
+- the cuda gather agrees with the cpu gather to **$10^{-4}$** of the
+  gather's largest value. This is the contract (ADR 0070).
+  *Measured 2026-12-19 on agirard-gpu (Quadro RTX 4000, CUDA 12.9):
+  $1\times10^{-7}$ to $2\times10^{-6}$, all of it the cpu's
+  `flush=y`.*
+- under `flush=n` **the two gathers are the same bytes**. *Measured
+  the same day: every sample of every fixture.* This leg is sharper
+  than the contract and is there to catch what $10^{-4}$ would let
+  by: an indexing slip in a corner of the layer moves a gather by
+  less than that. It holds for the flags the Makefile sets; a build
+  that fuses, or relaxes the arithmetic, will fail it and should.
+- two runs on the card write the same bytes.
+
+It runs wherever a card exists (`make agreement`) and says out loud
+when it skips; `--require-cuda` makes a skip a failure. Beside it,
+on every build, the suite holds the three `device=` behaviours above
+and that `flush=` moves the cpu gather by rounding alone.
+
+Speed, for the record and not a gate: on the 1001 by 1001 model over
+2000 steps the card takes 2.4 s at order 4 and at order 8, the cpu
+15.6 s and 20.8 s. The kernels are the plain ones; the roofline
+measure of ADR 0070's exit is for the 3-D kernels and an A100.
 
 ## 11. The choices, and the rule that decided each
 
@@ -501,7 +565,8 @@ covers.
 | The layer is added outside the model | interoperability: the model file is the physical domain and every coordinate is a model coordinate |
 | Depth on axis 1, $x$ on axis 2; coordinates as `n1` = 2 tables | interoperability: as `ttfield` and the passive tools read them, and as other rsf readers expect a model |
 | Single precision fields | fast where it matters: half the memory traffic of double, on the cpu and on the card; the rounding it costs is measured by W4 and W7 |
-| Denormal arithmetic off in the cpu loop on x86; the sibling's sources compiled at `-O3` | fast where it matters, and no number a user reads changes: the first is a threefold gain early in a run, the second 2.4-fold on gcc with the same bytes written |
+| `flush=y` by default, and a parameter | the two first rules pulled apart here: strict arithmetic gives the same bytes from both backends, the flush runs 1.3 to 1.7 times faster on an x86 cpu. The fast setting is the default because the difference is rounding alone, and it is a parameter so that the output's history line says which was used and the strict one is one word away |
+| The sibling's sources compiled at `-O3`, with no fused multiply-add on the cpu or on the card | fast where it matters, 2.4-fold on gcc with the same bytes written; and reproducibility, since the card then does the cpu's arithmetic operation for operation |
 | No threads in the tool | minimal dependencies: one shot is one process, and the flow engine's pool already runs many |
 | The wavelet's spectrum by the core's vendored PocketFFT | minimal dependencies: no new one |
 | $\kappa_{\mathrm{PML}} = 1$, a quadratic profile, $\alpha$ from the wavelet's peak frequency | documentation: two parameters a user can reason about (`npml`, `pmlr`) and none to tune |

@@ -19,7 +19,7 @@ name    = "acoustic2d"
 summary = "2-D acoustic finite-difference modelling of a gather from a wavelet, a velocity model and coordinates."
 
 usage = [
-    "{gb}acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [mem=...] wav.rsf out.rsf",
+    "{gb}acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "{gb}wavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | {gb}acoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf",
 ]
 
@@ -63,6 +63,22 @@ the padded grid, the wavelet and the gather are held in memory, and
 the need is stated against mem= first. One call is one process on one
 core; many shots are many calls. Float data only.
 
+Backends (device=): the cuda backend runs the time loop on the card,
+one kernel per operator of the cpu loop and in its arithmetic, in
+single precision as the cpu does; the fields are then the card's, and
+a run larger than the card's free memory is refused. The cpu backend
+is the reference, and the agreement gate holds the card to it at 1e-4
+of the gather's largest value (W9).
+
+Denormal numbers (flush=): ahead of a wavefront the fields decay
+through values under 1.2e-38, on which an x86 processor is some
+hundred times slower. flush=y, the default, takes them as zero in the
+cpu loop on x86, which runs a few times faster while a front crosses
+the grid and moves the gather by rounding alone (some 1e-7 of its
+largest value). flush=n keeps them: the cpu gather is then the cuda
+gather bit for bit. Other processors and the card pay no such cost,
+and flush= changes nothing there.
+
 Progress: an updating stderr line on a terminal (steps done, time
 elapsed and left) and the total runtime, lines under verbose=y,
 nothing when stderr is redirected. verbose=y also prints the setup:
@@ -81,6 +97,9 @@ references = [
     "Moczo, P., Kristek, J., Vavrycuk, V., Archuleta, R. J., and Halada, L., 2002, 3D heterogeneous staggered-grid finite-difference modeling of seismic motion with volume harmonic and arithmetic averaging of elastic moduli and densities: Bulletin of the Seismological Society of America, 92, 3042-3066, doi:10.1785/0120010167.",
     "Walden, J., 1999, On the approximation of singular source terms in differential equations: Numerical Methods for Partial Differential Equations, 15, 503-520, doi:10.1002/(SICI)1098-2426(199907)15:4<503::AID-NUM6>3.0.CO;2-Q.",
 ]
+
+[device]
+kinds = ["cpu", "cuda"]
 
 [[input]]
 name   = "wav.rsf"
@@ -195,6 +214,12 @@ name = "jt"
 type = "int"
 default = "1"
 doc  = "write every jt-th time step"
+
+[[param]]
+name = "flush"
+type = "bool"
+default = "y"
+doc  = "on x86, take numbers under 1.2e-38 as zero in the cpu loop: faster while a wavefront crosses the grid, the gather moved by rounding alone; n keeps them, and the cpu and cuda gathers are then the same bytes"
 
 [[param]]
 name    = "mem"

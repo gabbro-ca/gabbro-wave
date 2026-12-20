@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W8.
+# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W9.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W8.
+the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W9.
 
 W1 holds the tool in a homogeneous medium to the pressure of a line
 source, the 2-D Green's function convolved with the wavelet, which
@@ -21,13 +21,22 @@ nothing returns. W4 swaps a source and a receiver in a heterogeneous
 model. W5 holds the stability limit to this file's own, runs just
 under it and is refused just over it. W6 is the dispersion line, W7
 the linearity and time invariance of the loop, W8 the refusals, each
-leaving no output behind. every reference is computed here in numpy;
-the wavelets are the core's own tool's.
+leaving no output behind. W9 is the cpu/gpu agreement gate, run when
+the build carries the cuda backend and a card is visible, skipped out
+loud otherwise with the tool's own reason (--require-cuda makes the
+skip a failure, the agreement target's setting); beside it, on every
+build, the device story's notices: device=auto says once that it fell
+back and why, device=cpu says nothing, device=cuda refuses before any
+output exists. every reference is computed here in numpy; the
+wavelets are the core's own tool's. every gate but W9 runs the tool
+with device=cpu explicitly.
 
     tests/test_acoustic2d.py --build build --core <core checkout>
     tests/test_acoustic2d.py --build build --core <core> --only W1,W4
+    tests/test_acoustic2d.py --build build-cuda --core <core> --require-cuda
 '''
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -37,6 +46,7 @@ from pathlib import Path
 import numpy as np
 
 fails  = []
+skips  = []
 checks = 0
 notes  = []
 
@@ -49,6 +59,7 @@ TOL_W3  = 1e-3              # what the default layer returns, of the reference's
 MIN_W3  = 1e-1              # what an edge with no layer returns, at least
 TOL_W4  = 1e-4              # reciprocity, of the trace's peak
 TOL_W7  = 1e-4              # linearity, of the gather's peak
+TOL_W9  = 1e-4              # cuda against cpu, of the gather's peak (spec sect. 10)
 
 
 def check(name, ok, detail=''):
@@ -76,6 +87,28 @@ class harness:
         from gabbro.io import rsf
         self.rsf = rsf
         self.n   = 0
+        ## what this build and this machine can do: cuda_built from
+        ## --describe, the card from a device=cuda run on a speck, and
+        ## when that fails, the tool's own words for why
+        d = subprocess.run([self.bin, '--describe'], capture_output=True,
+                           env=self.env, cwd=self.work)
+        self.cuda_built = json.loads(d.stdout)['device']['cuda_built']
+        self.card = False
+        self.why  = 'not a cuda build'
+        if self.cuda_built:
+            r = self.run(self.speck() + ['device=cuda', f'out={self.name("speck")}'],
+                         expect_fail=True)
+            self.card = r.returncode == 0
+            err       = r.stderr.decode().strip().splitlines()
+            if not self.card:
+                self.why = err[-1] if err else f'device=cuda exited {r.returncode}'
+
+    def speck(self):
+        '''the arguments of a run small enough to probe with.'''
+        vel  = self.model(np.full((21, 21), 2000.0), 10.0, 10.0)
+        recs = self.table([(150.0, 100.0)])
+        wav  = self.traces(np.sin(np.linspace(0.0, 3.0, 40)) ** 2, 1e-3)
+        return [wav, f'vel={vel}', f'recs={recs}', 'sx=100', 'sz=100', 'npml=5']
 
     def name(self, stem):
         self.n += 1
@@ -119,6 +152,9 @@ class harness:
         return str(path)
 
     def run(self, args, expect_fail=False):
+        '''runs the tool; device=cpu unless the caller says which.'''
+        if not any(a.startswith('device=') for a in args):
+            args = args + ['device=cpu']
         p = subprocess.run([self.bin] + args, capture_output=True,
                            env=self.env, cwd=self.work)
         if expect_fail:
@@ -562,7 +598,8 @@ def test_w8(h):
         ('a wavelet of zeros',      [h.traces(np.zeros((1, 50)), 1e-3)] + ok[1:],         'the wavelet is all zeros'),
         ('a model smaller than the order', [wav, f'vel={h.model(np.full((41, 5), c), dx, dx)}', f'recs={h.table([(100.0, 20.0)])}', 'sx=200', 'sz=20', 'order=8'], 'fewer than order=8 on an axis'),
         ('a run past mem=',         ok + ['mem=1e-6'],                                     'more than the'),
-        ('a parameter it does not have', ok + ['device=cpu'],                              "no option named 'device'"),
+        ('a parameter it does not have', ok + ['nosuch=1'],                                "no option named 'nosuch'"),
+        ('a device it does not know', ok + ['device=gpu'],                                 'device=gpu'),
     ]
     for name, args, want in cases:
         out = h.name('refused')
@@ -578,9 +615,122 @@ def test_w8(h):
     note(f'W8: {len(cases)} refusals, each with its message and no output left')
 
 
+## ---- W9: the device story, and the cpu/gpu agreement gate ------------------
+
+def test_device(h):
+    '''the notices of the core's device story, on whatever this build
+    and this machine are.'''
+    base = h.speck()
+    cpu  = h.name('dev')
+    r    = h.run(base + [f'out={cpu}', 'pack=y', 'device=cpu'], expect_fail=True)
+    check('W9 device=cpu runs and says nothing',
+          r.returncode == 0 and r.stderr.decode().strip() == '', r.stderr.decode())
+    auto = h.name('dev')
+    r    = h.run(base + [f'out={auto}', 'pack=y', 'device=auto'], expect_fail=True)
+    err  = r.stderr.decode().strip().splitlines()
+    if h.card:
+        check('W9 device=auto takes the card and says nothing',
+              r.returncode == 0 and err == [], '\n'.join(err))
+    else:
+        want = 'acoustic2d: device=cpu (not a cuda build)' if not h.cuda_built else 'acoustic2d: device=cpu ('
+        check('W9 device=auto falls back to the cpu and says so once',
+              r.returncode == 0 and len(err) == 1 and err[0].startswith(want),
+              '\n'.join(err))
+        with h.rsf.open(h.work / cpu) as a, h.rsf.open(h.work / auto) as b:
+            check('W9 device=auto, fallen back, writes what device=cpu writes',
+                  np.array_equal(np.array(a.array), np.array(b.array)))
+        out = h.name('dev')
+        r   = h.run(base + [f'out={out}', 'device=cuda'], expect_fail=True)
+        check('W9 device=cuda without a usable card is refused, with the reason',
+              r.returncode != 0 and 'device=cuda' in r.stderr.decode(),
+              r.stderr.decode())
+        check('W9 the refusal leaves no output', not (h.work / out).exists())
+    ## flush= moves the cpu gather by rounding alone, where it moves it at all
+    vel, rho = hetero_model(81, 71, 10.0)
+    args = [h.wavelet(1201, 5e-4, 10.0, 0.15), f'vel={h.model(vel, 10.0, 10.0)}',
+            f'den={h.model(rho, 10.0, 10.0)}', 'sx=203.7', 'sz=151.2',
+            f'recs={h.table([(700.0, 600.0), (333.3, 444.4)])}', 'order=8']
+    y, _ = h.gather(args + ['device=cpu', 'flush=y'])
+    n, _ = h.gather(args + ['device=cpu', 'flush=n'])
+    d, _ = h.gather(args + ['device=cpu'])
+    check('W9 flush=y is the default', np.array_equal(y, d))
+    check('W9 flush= moves the cpu gather by rounding alone',
+          peak(y - n) / peak(n) < TOL_W9, f'{peak(y - n) / peak(n):.3e} of the peak')
+    note(f'W9: flush=y against flush=n on the cpu, {peak(y - n) / peak(n):.1e} of the peak')
+
+
+def agree(h, name, args):
+    '''one fixture on both backends; the difference of the gathers
+    as a fraction of the cpu gather's peak. then the cpu loop with
+    denormal numbers kept (flush=n), which is the cuda loop's
+    arithmetic operation for operation: the same bytes.'''
+    c, _ = h.gather(args + ['device=cpu'])
+    g, _ = h.gather(args + ['device=cuda'])
+    e = peak(g - c) / peak(c)
+    check(f'W9 {name}: cuda agrees with cpu', e < TOL_W9 and c.shape == g.shape,
+          f'differ by {e:.3e} of the peak, gate {TOL_W9:g}')
+    k, _ = h.gather(args + ['device=cpu', 'flush=n'])
+    check(f'W9 {name}: cuda and cpu under flush=n write the same bytes',
+          np.array_equal(k, g),
+          f'{int((k != g).sum())} of {k.size} samples differ, by at most '
+          f'{peak(g - k) / peak(k):.3e} of the peak')
+    return e
+
+
+def test_w9(h):
+    test_device(h)
+    if not h.card:
+        print(f'W9: skipped, {h.why}', file=sys.stderr)
+        skips.append('W9')
+        return
+    worst = {}
+    ## W1's fixture: homogeneous, a density, receivers on and off nodes
+    n, dx = 241, 5.0
+    w1 = [h.wavelet(2001, 2.5e-4, 12.0, 0.125),
+          f'vel={h.model(np.full((n, n), 2000.0), dx, dx)}',
+          f'den={h.model(np.full((n, n), 1300.0), dx, dx)}',
+          f'recs={h.table([(900.0, 600.0), (600.0, 852.5), (812.5, 812.5), (701.3, 388.7)])}',
+          'sx=600', 'sz=600', 'order=8']
+    worst['W1'] = agree(h, "W1's fixture", w1)
+    ## W3's fixture: the layer at work, and no layer at all
+    w3 = [h.wavelet(801, 1e-3, 10.0, 0.15),
+          f'vel={h.model(np.full((101, 61), 2000.0), 10.0, 10.0)}',
+          f'recs={h.table([(500.0, 50.0), (590.0, 50.0), (650.0, 50.0), (760.0, 50.0)])}',
+          'sx=500', 'sz=100']
+    worst['W3'] = agree(h, "W3's fixture", w3)
+    worst['W3 bare'] = agree(h, "W3's fixture with npml=0", w3 + ['npml=0'])
+    ## W4's fixture: heterogeneous, both ways, orders 4 and 8
+    vel, rho = hetero_model(121, 101, 10.0)
+    a, b     = (203.7, 151.2), (871.9, 618.4)
+    for order in (4, 8):
+        w4 = [h.wavelet(2001, 5e-4, 8.0, 1.5 / 8.0), f'vel={h.model(vel, 10.0, 10.0)}',
+              f'den={h.model(rho, 10.0, 10.0)}', f'order={order}']
+        worst[f'W4 order {order}'] = max(
+            agree(h, f"W4's fixture, order={order}, a to b",
+                  w4 + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}']),
+            agree(h, f"W4's fixture, order={order}, b to a",
+                  w4 + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([a])}']))
+    ## many sources that share nodes, each with its own trace, and jt=:
+    ## the injection by node against the cpu's source by source
+    t    = 5e-4 * np.arange(1201)
+    srcs = [(300.0 + 7.0 * i, 200.0 + 3.0 * i) for i in range(12)]
+    wavs = np.array([ricker(t, 8.0 + i, 0.2) for i in range(12)])
+    many = [h.traces(wavs, 5e-4), f'vel={h.model(vel, 10.0, 10.0)}',
+            f'den={h.model(rho, 10.0, 10.0)}', f'srcs={h.table(srcs)}',
+            f'recs={h.table([(700.0, 600.0), (333.3, 444.4), (100.0, 50.0)])}',
+            'order=6', 'jt=3']
+    worst['many sources'] = agree(h, 'twelve sources sharing nodes, jt=3', many)
+    ## the card repeats itself to the bit
+    g1, _ = h.gather(many + ['device=cuda'])
+    g2, _ = h.gather(many + ['device=cuda'])
+    check('W9 two cuda runs write the same bytes', np.array_equal(g1, g2))
+    note('W9: cuda against cpu, of the peak (gate %g): ' % TOL_W9 +
+         ', '.join(f'{k} {v:.1e}' for k, v in worst.items()))
+
+
 GATES = [('W1', test_w1), ('W2', test_w2), ('W3', test_w3), ('W4', test_w4),
          ('W5', test_w5), ('W6', test_w6), ('W7', test_w7), ('W7', test_w7_header),
-         ('W8', test_w8)]
+         ('W8', test_w8), ('W9', test_w9)]
 
 
 def main():
@@ -588,6 +738,8 @@ def main():
     ap.add_argument('--build', required=True, help='the build directory')
     ap.add_argument('--core',  required=True, help='the core checkout')
     ap.add_argument('--only',  default='',    help='gates to run, comma-separated')
+    ap.add_argument('--require-cuda', action='store_true',
+                    help='a skipped W9 is a failure (the agreement gate)')
     args = ap.parse_args()
     only = {s for s in args.only.split(',') if s}
     with tempfile.TemporaryDirectory(prefix='gb_wave_') as work:
@@ -595,11 +747,17 @@ def main():
         for name, fn in GATES:
             if not only or name in only:
                 fn(h)
+        why = h.why
+    if args.require_cuda and 'W9' in skips:
+        print(f'acoustic2d gates: --require-cuda but W9 skipped: {why}',
+              file=sys.stderr)
+        return 1
     if fails:
         print(f'acoustic2d gates: {len(fails)} of {checks} checks FAILED',
               file=sys.stderr)
         return 1
-    print(f'acoustic2d gates: {checks} checks, 0 failed')
+    print(f'acoustic2d gates: {checks} checks, 0 failed' +
+          (f', skipped: {", ".join(skips)}' if skips else ''))
     return 0
 
 

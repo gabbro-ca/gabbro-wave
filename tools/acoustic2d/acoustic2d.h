@@ -47,6 +47,7 @@ typedef struct {
     int           nrec;
     const double *rxz;      /* [nrec][2] x, z in metres */
     int           progress; /* 0 never, 1 lines, 2 one updating line */
+    int           flush;    /* the cpu loop takes denormal numbers as zero */
 } acoustic2d_job;
 
 /* the plan: everything of the spec's sect. 3 to 6 that is not the
@@ -74,6 +75,7 @@ typedef struct {
     float        area_inv;      /* 1 / (dx dz) */
     const float *wav;           /* [nwtr][nt], borrowed */
     int          progress;
+    int          flush;         /* the cpu loop takes denormal numbers as zero */
     /* what the setup measured, for the refusals and the stderr lines */
     double       dtmax;         /* [s] the stability limit */
     double       cmin, cmax;    /* [m/s] */
@@ -89,10 +91,11 @@ size_t acoustic2d_field_size(const acoustic2d_plan *p);
 int acoustic2d_layer_count(const acoustic2d_plan *p);
 int acoustic2d_layer_index(const acoustic2d_plan *p, int c, int n);
 
-/* the host bytes a run of this job holds, the cpu backend's state
- * included (spec sect. 7); has_den says a density model is read,
- * nto is the output's samples */
-int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto);
+/* the host bytes a run of this job holds (spec sect. 7): has_den
+ * says a density model is read, nto is the output's samples, and
+ * cuda that the fields and the layer's memory variables are the
+ * card's, not the host's */
+int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto, int cuda);
 
 /* build the plan. 0 on success, else msg says why */
 int  acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
@@ -103,6 +106,18 @@ void acoustic2d_plan_free(acoustic2d_plan *p);
  * msg says why */
 int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
                        size_t msgn);
+
+#ifdef GB_WITH_CUDA
+/* the device probe main.c installs: the visible cards, or 0 with the
+ * reason when this build holds no image of the kernels that device 0
+ * runs */
+int acoustic2d_cuda_probe(const char **reason);
+
+/* the same run on the card: the plan is the host's, the time loop
+ * the card's, one kernel per operator of the cpu backend */
+int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out, char *msg,
+                        size_t msgn);
+#endif
 
 #ifdef __cplusplus
 }

@@ -6,7 +6,7 @@
 2-D acoustic finite-difference modelling of a gather from a wavelet, a velocity model and coordinates.
 
 ```sh
-gbacoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [mem=...] wav.rsf out.rsf
+gbacoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf
 gbwavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | gbacoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf
 ```
 
@@ -49,6 +49,22 @@ the padded grid, the wavelet and the gather are held in memory, and
 the need is stated against mem= first. One call is one process on one
 core; many shots are many calls. Float data only.
 
+Backends (device=): the cuda backend runs the time loop on the card,
+one kernel per operator of the cpu loop and in its arithmetic, in
+single precision as the cpu does; the fields are then the card's, and
+a run larger than the card's free memory is refused. The cpu backend
+is the reference, and the agreement gate holds the card to it at 1e-4
+of the gather's largest value (W9).
+
+Denormal numbers (flush=): ahead of a wavefront the fields decay
+through values under 1.2e-38, on which an x86 processor is some
+hundred times slower. flush=y, the default, takes them as zero in the
+cpu loop on x86, which runs a few times faster while a front crosses
+the grid and moves the gather by rounding alone (some 1e-7 of its
+largest value). flush=n keeps them: the cpu gather is then the cuda
+gather bit for bit. Other processors and the card pay no such cost,
+and flush= changes nothing there.
+
 Progress: an updating stderr line on a terminal (steps done, time
 elapsed and left) and the total runtime, lines under verbose=y,
 nothing when stderr is redirected. verbose=y also prints the setup:
@@ -79,7 +95,9 @@ from the wavelet's spectrum.
 | `npml=` | int | 20 | cells of absorbing layer added outside the model on each side; 0 leaves reflecting edges |
 | `pmlr=` | float | 1e-6 | the layer's theoretical reflection coefficient at normal incidence, between 0 and 1 |
 | `jt=` | int | 1 | write every jt-th time step |
+| `flush=` | bool | y | on x86, take numbers under 1.2e-38 as zero in the cpu loop: faster while a wavefront crosses the grid, the gather moved by rounding alone; n keeps them, and the cpu and cuda gathers are then the same bytes |
 | `mem=` | float | 70 percent of the memory limit | gigabytes of memory the tool may hold: the models, six arrays on the padded grid, the wavelet and the gather; the need is stated and refused when it exceeds mem=, rather than failing in malloc |
+| `device=` | string | auto | backend: auto runs the gpu when one is usable, else the cpu with a stderr notice; cuda requires the gpu or refuses; cpu forces the cpu path |
 
 ## Examples
 
