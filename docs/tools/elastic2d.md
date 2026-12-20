@@ -6,7 +6,7 @@
 2-D elastic finite-difference modelling of a gather of particle velocity under a free surface.
 
 ```sh
-gbelastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] wav.rsf out.rsf
+gbelastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf
 gbwavelet n1=2001 d1=0.0005 freq=10 t0=0.15 | gbelastic2d vp=vp.rsf vs=vs.rsf den=den.rsf srcs=srcs.rsf recs=recs.rsf comp=both > gather.rsf
 ```
 
@@ -63,6 +63,14 @@ gather are held in memory, and the need is stated against mem= first.
 One call is one process on one core. Float data only. flush= is
 gbacoustic2d's.
 
+Backends (device=): the cuda backend runs the time loop on the card,
+one kernel per operator of the cpu loop and in its arithmetic, in
+single precision as the cpu does; the fields are then the card's, and
+a run larger than the card's free memory is refused. The cpu backend
+is the reference, and the agreement gate holds the card to it at 1e-4
+of the gather's largest value (E9); with flush=n the two write the
+same bytes.
+
 Progress: an updating stderr line on a terminal and the total
 runtime, lines and the setup under verbose=y, nothing when stderr is
 redirected.
@@ -96,8 +104,9 @@ redirected.
 | `npml=` | int | 20 | cells of absorbing layer added outside the model on each side but a free surface; 0 leaves reflecting edges |
 | `pmlr=` | float | 1e-6 | the layer's theoretical reflection coefficient at normal incidence, between 0 and 1 |
 | `jt=` | int | 1 | write every jt-th time step |
-| `flush=` | bool | y | on x86, take numbers under 1.2e-38 as zero in the time loop: faster while a wavefront crosses the grid, the gather moved by rounding alone; n keeps them |
-| `mem=` | float | 70 percent of the memory limit | gigabytes of memory the tool may hold: the models, ten arrays on the padded grid, the wavelet and the gather; the need is stated and refused when it exceeds mem=, rather than failing in malloc |
+| `flush=` | bool | y | on x86, take numbers under 1.2e-38 as zero in the cpu loop: faster while a wavefront crosses the grid, the gather moved by rounding alone; n keeps them, and the cpu and cuda gathers are then the same bytes |
+| `mem=` | float | 70 percent of the memory limit | gigabytes of memory the tool may hold: the models, ten arrays on the padded grid (five when the card holds the fields), the wavelet and the gather; the need is stated and refused when it exceeds mem=, rather than failing in malloc |
+| `device=` | string | auto | backend: auto runs the gpu when one is usable, else the cpu with a stderr notice; cuda requires the gpu or refuses; cpu forces the cpu path |
 
 ## Examples
 

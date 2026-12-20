@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E8.
+# the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E9.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E8.
+the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E9.
 
 E1 is Lamb's problem: a vertical line force on the free surface of a
 half-space, both components at surface receivers, against the exact
@@ -25,13 +25,19 @@ the free surface; E5 the stability limit; E6 the linearity and time
 invariance of the loop; E7 the refusals. E8 is the explosion: in a
 whole space against the closed form, and buried under the free surface
 against garvin's (1956) solution, itself held to the discrete
-wavenumber sum. every reference is computed here in numpy; the
-wavelets are the core's own tool's.
+wavenumber sum. E9 is the cpu/gpu agreement gate, run when the build
+carries the cuda backend and a card is visible, and skipped out loud
+otherwise with the tool's own reason (--require-cuda makes the skip a
+failure). every reference is computed here in numpy; the wavelets are
+the core's own tool's. every gate but E9 runs the tool with
+device=cpu.
 
     tests/test_elastic2d.py --build build --core <core checkout>
     tests/test_elastic2d.py --build build --core <core> --only E1,E3
+    tests/test_elastic2d.py --build build-cuda --core <core> --require-cuda
 '''
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -43,6 +49,7 @@ import numpy as np
 fails  = []
 checks = 0
 notes  = []
+skips  = []
 
 ## the tolerances of spec sect. 8
 TOL_E1  = 2e-2              # lamb's problem at 36 points per shortest S wavelength, of the peak
@@ -53,6 +60,7 @@ TOL_E4F = 3e-2              # reciprocity with a point on the free surface
 TOL_E6  = 1e-4              # linearity, of the gather's peak
 TOL_E8  = 2e-2              # garvin's problem at 36 points per shortest S wavelength, of the peak
 TOL_E8W = 2e-3              # an explosion in a whole space, of the peak
+TOL_E9  = 1e-4              # cuda against cpu, of the gather's peak (spec sect. 12)
 
 
 def check(name, ok, detail=''):
@@ -80,6 +88,29 @@ class harness:
         from gabbro.io import rsf
         self.rsf = rsf
         self.n   = 0
+        ## what this build and this machine can do: cuda_built from
+        ## --describe, the card from a device=cuda run on a speck, and
+        ## when that fails, the tool's own words for why
+        d = subprocess.run([self.bin, '--describe'], capture_output=True,
+                           env=self.env, cwd=self.work)
+        self.cuda_built = json.loads(d.stdout)['device']['cuda_built']
+        self.card = False
+        self.why  = 'not a cuda build'
+        if self.cuda_built:
+            r = self.run(self.speck() + ['device=cuda', f'out={self.name("speck")}'],
+                         expect_fail=True)
+            self.card = r.returncode == 0
+            err       = r.stderr.decode().strip().splitlines()
+            if not self.card:
+                self.why = err[-1] if err else f'device=cuda exited {r.returncode}'
+
+    def speck(self):
+        '''the arguments of a run small enough to probe with.'''
+        vp   = self.model(np.full((21, 21), 2000.0), 10.0, 10.0)
+        vs   = self.model(np.full((21, 21), 1100.0), 10.0, 10.0)
+        recs = self.table([(150.0, 0.0)])
+        wav  = self.traces(np.sin(np.linspace(0.0, 3.0, 40)) ** 2, 1e-3)
+        return [wav, f'vp={vp}', f'vs={vs}', f'recs={recs}', 'sx=100', 'sz=0', 'npml=5']
 
     def name(self, stem):
         self.n += 1
@@ -123,6 +154,9 @@ class harness:
         return str(path)
 
     def run(self, args, expect_fail=False):
+        '''runs the tool; device=cpu unless the caller says which.'''
+        if not any(a.startswith('device=') for a in args):
+            args = args + ['device=cpu']
         p = subprocess.run([self.bin] + args, capture_output=True,
                            env=self.env, cwd=self.work)
         if expect_fail:
@@ -804,7 +838,6 @@ def test_e7(h):
         ('a model too small for the order', [wav, f'vp={h.model(np.full((41, 8), al), dx, dx)}', f'vs={h.model(np.full((41, 8), be), dx, dx)}', f'recs={recs}', 'sx=200', 'sz=0', 'order=8'], 'order=8 needs at least 9 on each axis'),
         ('a wavelet of zeros',    [h.traces(np.zeros((1, 50)), 1e-3)] + ok[1:],                  'the wavelet is all zeros'),
         ('a run past mem=',       ok + ['mem=1e-6'],                                             'more than the'),
-        ('a device, which it does not have yet', ok + ['device=cpu'],                            "no option named 'device'"),
     ]
     for name, args, want in cases:
         out = h.name('refused')
@@ -896,8 +929,151 @@ def test_e8(h):
          f' (gate {TOL_E8:g}); order {rate:.2f} in the spacing')
 
 
+## ---- E9: the device story, and the cpu/gpu agreement gate ------------------
+
+def test_device(h):
+    '''the notices of the core's device story, on whatever this build
+    and this machine are.'''
+    base = h.speck()
+    cpu  = h.name('dev')
+    r    = h.run(base + [f'out={cpu}', 'pack=y', 'device=cpu'], expect_fail=True)
+    check('E9 device=cpu runs and says nothing',
+          r.returncode == 0 and r.stderr.decode().strip() == '', r.stderr.decode())
+    auto = h.name('dev')
+    r    = h.run(base + [f'out={auto}', 'pack=y', 'device=auto'], expect_fail=True)
+    err  = r.stderr.decode().strip().splitlines()
+    if h.card:
+        check('E9 device=auto takes the card and says nothing',
+              r.returncode == 0 and err == [], '\n'.join(err))
+    else:
+        want = 'elastic2d: device=cpu (not a cuda build)' if not h.cuda_built else 'elastic2d: device=cpu ('
+        check('E9 device=auto falls back to the cpu and says so once',
+              r.returncode == 0 and len(err) == 1 and err[0].startswith(want),
+              '\n'.join(err))
+        with h.rsf.open(h.work / cpu) as a, h.rsf.open(h.work / auto) as b:
+            check('E9 device=auto, fallen back, writes what device=cpu writes',
+                  np.array_equal(np.array(a.array), np.array(b.array)))
+        out = h.name('dev')
+        r   = h.run(base + [f'out={out}', 'device=cuda'], expect_fail=True)
+        check('E9 device=cuda without a usable card is refused, with the reason',
+              r.returncode != 0 and 'device=cuda' in r.stderr.decode(),
+              r.stderr.decode())
+        check('E9 the refusal leaves no output', not (h.work / out).exists())
+    ## flush= moves the cpu gather by rounding alone, where it moves it at all
+    vp, vs, rho = hetero_model(81, 71, 5.0)
+    args = [h.wavelet(1201, 5e-4, 8.0, 0.19), f'vp={h.model(vp, 5.0, 5.0)}',
+            f'vs={h.model(vs, 5.0, 5.0)}', f'den={h.model(rho, 5.0, 5.0)}',
+            'sx=153.7', 'sz=0', f'recs={h.table([(300.0, 0.0), (233.3, 144.4)])}',
+            'order=8', 'comp=both']
+    y, _ = h.gather(args + ['device=cpu', 'flush=y'])
+    n, _ = h.gather(args + ['device=cpu', 'flush=n'])
+    d, _ = h.gather(args + ['device=cpu'])
+    check('E9 flush=y is the default', np.array_equal(y, d))
+    check('E9 flush= moves the cpu gather by rounding alone',
+          peak(y - n) / peak(n) < TOL_E9, f'{peak(y - n) / peak(n):.3e} of the peak')
+    note(f'E9: flush=y against flush=n on the cpu, {peak(y - n) / peak(n):.1e} of the peak')
+
+
+def agree(h, name, args):
+    '''one fixture on both backends; the difference of the gathers
+    as a fraction of the cpu gather's peak. then the cpu loop with
+    denormal numbers kept (flush=n), which is the cuda loop's
+    arithmetic operation for operation: the same bytes.'''
+    c, _ = h.gather(args + ['device=cpu'])
+    g, _ = h.gather(args + ['device=cuda'])
+    e = peak(g - c) / peak(c)
+    check(f'E9 {name}: cuda agrees with cpu', e < TOL_E9 and c.shape == g.shape,
+          f'differ by {e:.3e} of the peak, gate {TOL_E9:g}')
+    k, _ = h.gather(args + ['device=cpu', 'flush=n'])
+    check(f'E9 {name}: cuda and cpu under flush=n write the same bytes',
+          np.array_equal(k, g),
+          f'{int((k != g).sum())} of {k.size} samples differ, by at most '
+          f'{peak(g - k) / peak(k):.3e} of the peak')
+    return e
+
+
+def test_e9(h):
+    test_device(h)
+    if not h.card:
+        print(f'E9: skipped, {h.why}', file=sys.stderr)
+        skips.append('E9')
+        return
+    al, be, rh = HALF
+    worst = {}
+    ## E1's fixture at 18 points: a force on the free surface, both
+    ## components on it, the vertical force and the horizontal one
+    ## with its doubled weight
+    dx   = 2.0
+    half = [h.wavelet(1601, 5e-4, 10.0, 0.15),
+            f'vp={h.model(np.full((401, 201), al), dx, dx)}',
+            f'vs={h.model(np.full((401, 201), be), dx, dx)}',
+            f'den={h.model(np.full((401, 201), rh), dx, dx)}',
+            f'recs={h.table([(400.0, 0.0), (500.0, 0.0), (533.3, 61.7)])}',
+            'sx=200', 'sz=0', 'comp=both']
+    worst['E1 fz'] = agree(h, "E1's fixture", half)
+    worst['E1 fx'] = agree(h, "E1's fixture, a horizontal force", half + ['source=fx'])
+    ## E8's fixture: an explosion half a row under the first, where its
+    ## table is one-sided, and one in a whole space
+    worst['E8'] = agree(h, "E8's fixture, a shallow explosion",
+                        half[:5] + ['sx=200', 'sz=3', 'comp=both', 'source=explosion'])
+    worst['E8 whole'] = agree(h, "E8's fixture, a whole space",
+                              half[:5] + ['sx=200.7', 'sz=199.1', 'comp=both',
+                                          'source=explosion', 'free=n'])
+    ## E2's fixture, coarser: the layer over the half-space
+    z    = 2.0 * np.arange(251)
+
+    def mod(i):
+        return np.where(z[None, :] < LAYERS[0][3], LAYERS[0][i], LAYERS[1][i]) * np.ones((451, 1))
+
+    lay = [h.wavelet(2401, 4e-4, 8.0, 0.19), f'vp={h.model(mod(0), 2.0, 2.0)}',
+           f'vs={h.model(mod(1), 2.0, 2.0)}', f'den={h.model(mod(2), 2.0, 2.0)}',
+           f'recs={h.table([(400.0, 0.0), (600.0, 0.0)])}', 'sx=200', 'sz=0',
+           'comp=both', 'jt=4']
+    worst['E2'] = agree(h, "E2's fixture", lay)
+    ## E4's fixture: heterogeneous, with and without the free surface,
+    ## with and without the layer, orders 4 and 8, each component alone
+    vp, vs, rho = hetero_model(141, 101, 5.0)
+    het = [h.wavelet(1601, 5e-4, 8.0, 0.19), f'vp={h.model(vp, 5.0, 5.0)}',
+           f'vs={h.model(vs, 5.0, 5.0)}', f'den={h.model(rho, 5.0, 5.0)}']
+    a, b = (150.0, 0.0), (521.9, 383.4)
+    for order in (4, 8):
+        worst[f'E4 order {order}'] = max(
+            agree(h, f"E4's fixture, order={order}, the surface to depth",
+                  het + ['source=fx', f'sx={a[0]}', f'sz={a[1]}', 'comp=vz',
+                         f'recs={h.table([b])}', f'order={order}']),
+            agree(h, f"E4's fixture, order={order}, depth to the surface",
+                  het + ['source=fz', f'sx={b[0]}', f'sz={b[1]}', 'comp=vx',
+                         f'recs={h.table([a])}', f'order={order}']),
+            agree(h, f"E4's fixture, order={order}, free=n",
+                  het + ['source=fz', 'sx=153.7', 'sz=121.2', 'comp=both',
+                         f'recs={h.table([b, (40.0, 0.0)])}', f'order={order}', 'free=n']))
+    worst['E4 bare'] = agree(h, "E4's fixture with npml=0",
+                             het + ['sx=153.7', 'sz=121.2', 'comp=both',
+                                    f'recs={h.table([b, a])}', 'npml=0'])
+    ## many sources that share nodes, each with its own trace, and jt=:
+    ## the injection by node against the cpu's source by source, for a
+    ## force and for an explosion
+    t    = 5e-4 * np.arange(1201)
+    srcs = [(300.0 + 3.5 * i, 100.0 + 1.5 * i) for i in range(12)]
+    wavs = np.array([ricker(t, 8.0 + i, 0.2) for i in range(12)])
+    wavs[:, 0] = 0.0
+    many = [h.traces(wavs, 5e-4)] + het[1:] + \
+           [f'srcs={h.table(srcs)}', f'recs={h.table([(600.0, 0.0), (333.3, 244.4), (100.0, 50.0)])}',
+            'order=6', 'jt=3', 'comp=both']
+    worst['many forces'] = agree(h, 'twelve forces sharing nodes, jt=3', many)
+    worst['many explosions'] = agree(h, 'twelve explosions sharing nodes, jt=3',
+                                     many + ['source=explosion'])
+    ## the card repeats itself to the bit
+    g1, _ = h.gather(many + ['device=cuda'])
+    g2, _ = h.gather(many + ['device=cuda'])
+    check('E9 two cuda runs write the same bytes', np.array_equal(g1, g2))
+    note('E9: cuda against cpu, of the peak (gate %g): ' % TOL_E9 +
+         ', '.join(f'{k} {v:.1e}' for k, v in worst.items()))
+
+
 GATES = [('E3', test_e3), ('E1', test_e1), ('E2', test_e2), ('E4', test_e4),
-         ('E5', test_e5), ('E6', test_e6), ('E7', test_e7), ('E8', test_e8)]
+         ('E5', test_e5), ('E6', test_e6), ('E7', test_e7), ('E8', test_e8),
+         ('E9', test_e9)]
 
 
 def main():
@@ -905,6 +1081,8 @@ def main():
     ap.add_argument('--build', required=True, help='the build directory')
     ap.add_argument('--core',  required=True, help='the core checkout')
     ap.add_argument('--only',  default='',    help='gates to run, comma-separated')
+    ap.add_argument('--require-cuda', action='store_true',
+                    help='a skipped E9 is a failure (the agreement gate)')
     args = ap.parse_args()
     only = {s for s in args.only.split(',') if s}
     with tempfile.TemporaryDirectory(prefix='gb_wave_') as work:
@@ -912,11 +1090,17 @@ def main():
         for name, fn in GATES:
             if not only or name in only:
                 fn(h)
+        why = h.why
+    if args.require_cuda and 'E9' in skips:
+        print(f'elastic2d gates: --require-cuda but E9 skipped: {why}',
+              file=sys.stderr)
+        return 1
     if fails:
         print(f'elastic2d gates: {len(fails)} of {checks} checks FAILED',
               file=sys.stderr)
         return 1
-    print(f'elastic2d gates: {checks} checks, 0 failed')
+    print(f'elastic2d gates: {checks} checks, 0 failed' +
+          (f', skipped: {", ".join(skips)}' if skips else ''))
     return 0
 
 

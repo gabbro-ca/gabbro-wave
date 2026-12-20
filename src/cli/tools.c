@@ -218,14 +218,19 @@ static const gb_param params_elastic2d[] = {
     { "jt",     "int",    "1",
       "write every jt-th time step", NULL, NULL },
     { "flush",  "bool",   "y",
-      "on x86, take numbers under 1.2e-38 as zero in the time loop: "
+      "on x86, take numbers under 1.2e-38 as zero in the cpu loop: "
       "faster while a wavefront crosses the grid, the gather moved "
-      "by rounding alone; n keeps them", NULL, NULL },
+      "by rounding alone; n keeps them, and the cpu and cuda "
+      "gathers are then the same bytes", NULL, NULL },
     { "mem",    "float",  "70 percent of the memory limit",
       "gigabytes of memory the tool may hold: the models, ten "
-      "arrays on the padded grid, the wavelet and the gather; the "
-      "need is stated and refused when it exceeds mem=, rather than "
-      "failing in malloc", NULL, NULL },
+      "arrays on the padded grid (five when the card holds the "
+      "fields), the wavelet and the gather; the need is stated and "
+      "refused when it exceeds mem=, rather than failing in malloc", NULL, NULL },
+    { "device", "string", "auto",
+      "backend: auto runs the gpu when one is usable, else the cpu "
+      "with a stderr notice; cuda requires the gpu or refuses; cpu "
+      "forces the cpu path", NULL, NULL },
 };
 static const char desc_elastic2d[] =
     "The particle velocity at the receivers of recs= for the line sources\n"
@@ -281,11 +286,19 @@ static const char desc_elastic2d[] =
     "One call is one process on one core. Float data only. flush= is\n"
     "" GB_CLI_PREFIX "acoustic2d's.\n"
     "\n"
+    "Backends (device=): the cuda backend runs the time loop on the card,\n"
+    "one kernel per operator of the cpu loop and in its arithmetic, in\n"
+    "single precision as the cpu does; the fields are then the card's, and\n"
+    "a run larger than the card's free memory is refused. The cpu backend\n"
+    "is the reference, and the agreement gate holds the card to it at 1e-4\n"
+    "of the gather's largest value (E9); with flush=n the two write the\n"
+    "same bytes.\n"
+    "\n"
     "Progress: an updating stderr line on a terminal and the total\n"
     "runtime, lines and the setup under verbose=y, nothing when stderr is\n"
     "redirected.\n";
 static const char *const usage_elastic2d[] = {
-    "" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] wav.rsf out.rsf",
+    "" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "" GB_CLI_PREFIX "wavelet n1=2001 d1=0.0005 freq=10 t0=0.15 | " GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf den=den.rsf srcs=srcs.rsf recs=recs.rsf comp=both > gather.rsf",
 };
 static const gb_input inputs_elastic2d[] = {
@@ -342,7 +355,7 @@ const gb_tool gb_tools[] = {
       params_elastic2d, NP(params_elastic2d),
       inputs_elastic2d, NP(inputs_elastic2d),
       examples_elastic2d, NP(examples_elastic2d),
-      refs_elastic2d, NP(refs_elastic2d), 0, gb_tool_elastic2d, NULL },
+      refs_elastic2d, NP(refs_elastic2d), 0, gb_tool_elastic2d, "cpu,cuda" },
 };
 
 const int gb_tool_count = (int)(sizeof gb_tools / sizeof gb_tools[0]);

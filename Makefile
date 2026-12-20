@@ -235,7 +235,8 @@ core-pin:
 ## against references computed in numpy inside the test; W9, the
 ## cpu/gpu agreement gate, runs when the build carries the cuda
 ## backend and a card is visible, and says out loud when it skips.
-## then the gates of docs/specs/elastic2d-v1.md sect. 8, E1 to E8. a CORE off
+## then the gates of docs/specs/elastic2d-v1.md sect. 8, E1 to E9, of
+## which E9 is that tool's agreement gate, skipped as W9 is. a CORE off
 ## the pin is warned about first, not refused: the gates may run
 ## against an integration checkout, but never silently. the tests
 ## make their wavelets with the core's own tool, so the core's tools
@@ -247,12 +248,15 @@ test: all core-tools
 	@$(PYTHON) -B tests/test_acoustic2d.py --build $(BUILD) --core $(CORE)
 	@$(PYTHON) -B tests/test_elastic2d.py --build $(BUILD) --core $(CORE)
 
-## W9, the cpu/gpu agreement gate (spec sect. 10): the cuda build,
-## then the suite against it, in which a skipped W9 is a failure.
+## W9 and E9, the cpu/gpu agreement gates (acoustic spec sect. 10,
+## elastic spec sect. 12): the cuda build, then the two suites
+## against it, in which a skipped W9 or E9 is a failure.
 agreement:
 	@$(MAKE) CORE=$(CORE) GB_WITH_CUDA=1 BUILD=build-cuda all
 	@$(MAKE) CORE=$(CORE) GB_WITH_CUDA=1 BUILD=build-cuda core-tools
 	@$(PYTHON) -B tests/test_acoustic2d.py --build build-cuda --core $(CORE) \
+	    --require-cuda
+	@$(PYTHON) -B tests/test_elastic2d.py --build build-cuda --core $(CORE) \
 	    --require-cuda
 
 ## the core's own tools, built in the core checkout and linked here so

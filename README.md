@@ -11,9 +11,9 @@ processing framework, is unchanged.
 
 **Status: items 1 to 3 of the order below are built, 2026-12-19.**
 The repository holds two tools: `acoustic2d` (2-D acoustic finite
-differences, with a cpu backend and a cuda backend) and `elastic2d`
-(2-D elastic velocity-stress finite differences with a free surface,
-on the cpu), each with its specification under `docs/specs/` and its
+differences) and `elastic2d` (2-D elastic velocity-stress finite
+differences with a free surface), each with a cpu backend and a cuda
+backend, each with its specification under `docs/specs/` and its
 gates under `tests/`, beside the core pin, the ci that runs
 the core's gates against this tree, and a stub python package.
 [`tools/README.md`](tools/README.md) lists the tools and what each
@@ -57,7 +57,7 @@ git clone https://github.com/gabbro-ca/gabbro.git ../gabbro
 git -C ../gabbro checkout "$tag"                # the core at the pin
 make core-pin CORE=../gabbro                    # the checkout is at the pin's sha
 make CORE=../gabbro                             # build/gbwave, gbacoustic2d, gbelastic2d
-make test CORE=../gabbro                        # the gates of the specs, W1 to W9 and E1 to E8
+make test CORE=../gabbro                        # the gates of the specs, W1 to W9 and E1 to E9
 make examples CORE=../gabbro                    # every example of the manual runs
 ```
 
@@ -65,7 +65,7 @@ With a card, nvcc of the CUDA 12.x line and a C++ compiler:
 
 ```sh
 make GB_WITH_CUDA=1 CORE=../gabbro              # build-cuda/, both backends
-make agreement CORE=../gabbro                   # the gates, with W9 on the card
+make agreement CORE=../gabbro                   # the gates, with W9 and E9 on the card
 ```
 
 A tool with two backends takes `device=`: `auto` (the default) runs

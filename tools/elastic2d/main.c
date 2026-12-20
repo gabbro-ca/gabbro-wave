@@ -79,12 +79,13 @@ int gb_tool_elastic2d(int argc, char **argv)
     elastic2d_plan  p;
     wave_grid       gs, gd;
     gb_axis         ax;
+    gb_device       dev;
     float          *wav = NULL, *vp = NULL, *vs = NULL, *den = NULL, *gather = NULL;
     double         *sxz = NULL, *rxz = NULL;
     const char     *ppath, *spath_m, *dpath, *spath, *rpath, *src, *comp;
     double          fpeak = 0.0, fmax = 0.0, wmax = 0.0, o1, kh, eps;
     int64_t         budget, need, total, nmod;
-    int             have_plan = 0, have_xz, nto, nc, i, rc = 0;
+    int             have_plan = 0, have_xz, nto, nc, i, cuda = 0, rc = 0;
     char            msg[256];
 
     gb_error_clear(&e);
@@ -110,6 +111,13 @@ int gb_tool_elastic2d(int argc, char **argv)
         gbcli_free(&a);
         return rc;
     }
+
+#ifdef GB_WITH_CUDA
+    /* a card counts only when this build runs on it */
+    gbcli_device_probe = elastic2d_cuda_probe;
+#endif
+    if (gbcli_device_select(&a, &dev) != 0) { rc = 1; goto done; }
+    cuda = dev == GB_DEVICE_CUDA;
 
     ppath   = gbcli_str  (&a, "vp",     NULL);
     spath_m = gbcli_str  (&a, "vs",     NULL);
@@ -264,12 +272,13 @@ int gb_tool_elastic2d(int argc, char **argv)
     /* the need against mem=, before anything large is held */
     nto  = (j.nt - 1) / j.jt + 1;
     nmod = dpath != NULL ? 3 : 2;
-    need = elastic2d_need(&j, (int)nmod, nto);
+    need = elastic2d_need(&j, (int)nmod, nto, cuda);
     if (need > budget) {
-        fprintf(stderr, PROG ": the run holds %.3g GB (the models, ten arrays "
+        fprintf(stderr, PROG ": the run holds %.3g GB (the models, %s arrays "
                 "on the padded grid, the wavelet and the gather), more than "
                 "the %.3g GB of mem=; raise mem= or run on a smaller model\n",
-                (double)need / 1073741824.0, (double)budget / 1073741824.0);
+                (double)need / 1073741824.0, cuda ? "five" : "ten",
+                (double)budget / 1073741824.0);
         rc = 1;
         goto done;
     }
@@ -396,7 +405,13 @@ int gb_tool_elastic2d(int argc, char **argv)
         goto done;
     }
 
-    if (elastic2d_cpu_run(&p, gather, msg, sizeof msg) != 0) {
+#ifdef GB_WITH_CUDA
+    i = cuda ? elastic2d_cuda_run(&p, gather, msg, sizeof msg)
+             : elastic2d_cpu_run (&p, gather, msg, sizeof msg);
+#else
+    i = elastic2d_cpu_run(&p, gather, msg, sizeof msg);
+#endif
+    if (i != 0) {
         rc = fail_msg(msg);
         goto done;
     }

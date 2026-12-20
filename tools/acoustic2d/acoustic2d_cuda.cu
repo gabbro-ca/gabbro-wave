@@ -299,57 +299,6 @@ extern "C" int acoustic2d_cuda_probe(const char **reason)
     return 0;
 }
 
-/* the injection table by node: the plan's entries sorted by node,
- * the sources kept in turn within a node. node is [nnode], ptr
- * [nnode + 1], esrc and ew [entries]. returns the node count, or -1
- * out of memory */
-struct entry { long long node; int src; float w; };
-
-static int by_node(const void *a, const void *b)
-{
-    const entry *x = (const entry *)a, *y = (const entry *)b;
-
-    if (x->node != y->node) return x->node < y->node ? -1 : 1;
-    return x->src < y->src ? -1 : (x->src > y->src ? 1 : 0);
-}
-
-static int inject_table(const wave_stencil *st, long long **node, int **ptr,
-                        int **esrc, float **ew)
-{
-    const int ne = st->npt * st->per;
-    entry    *e  = (entry *)malloc((size_t)ne * sizeof *e);
-    int       i, k, nn = 0;
-
-    *node = (long long *)malloc((size_t)ne * sizeof **node);
-    *ptr  = (int *)malloc(((size_t)ne + 1) * sizeof **ptr);
-    *esrc = (int *)malloc((size_t)ne * sizeof **esrc);
-    *ew   = (float *)malloc((size_t)ne * sizeof **ew);
-    if (e == NULL || *node == NULL || *ptr == NULL || *esrc == NULL || *ew == NULL) {
-        free(e);
-        return -1;
-    }
-    for (i = 0; i < st->npt; i++) {
-        for (k = 0; k < st->per; k++) {
-            e[i * st->per + k].node = st->idx[(size_t)i * st->per + k];
-            e[i * st->per + k].src  = i;
-            e[i * st->per + k].w    = st->w[(size_t)i * st->per + k];
-        }
-    }
-    qsort(e, (size_t)ne, sizeof *e, by_node);
-    for (i = 0; i < ne; i++) {
-        if (i == 0 || e[i].node != e[i - 1].node) {
-            (*node)[nn] = e[i].node;
-            (*ptr)[nn]  = i;
-            nn++;
-        }
-        (*esrc)[i] = e[i].src;
-        (*ew)[i]   = e[i].w;
-    }
-    (*ptr)[nn] = ne;
-    free(e);
-    return nn;
-}
-
 static unsigned blocks(long long n)
 {
     return (unsigned)((n + THREADS - 1) / THREADS);
@@ -374,7 +323,7 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     float          *d_wav = NULL, *d_out = NULL, *d_rw = NULL, *d_ew = NULL;
     long long      *d_ridx = NULL, *d_node = NULL;
     int            *d_ptr = NULL, *d_esrc = NULL;
-    long long      *node = NULL;
+    int64_t        *node = NULL;
     int            *ptr = NULL, *esrc = NULL;
     float          *ew = NULL;
     size_t          free_b = 0, total_b = 0, need;
@@ -386,7 +335,8 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     g.sz = (long long)p->nz + 2 * p->hw;
     for (m = 0; m < p->hw; m++) { g.cx[m] = p->cx[m]; g.cz[m] = p->cz[m]; }
 
-    nnode = inject_table(&p->src, &node, &ptr, &esrc, &ew);
+    /* the injection by node (src/wave) */
+    nnode = wave_stencil_by_node(&p->src, &node, &ptr, &esrc, &ew);
     if (nnode < 0) { snprintf(msg, msgn, "out of memory"); rc = -1; goto done; }
 
     CK(cudaSetDevice(0));
@@ -426,9 +376,9 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     PUSH(d_zbn, p->zbn, (size_t)p->nz, float);  PUSH(d_zan, p->zan, (size_t)p->nz, float);
     PUSH(d_zbh, p->zbh, (size_t)p->nz, float);  PUSH(d_zah, p->zah, (size_t)p->nz, float);
     PUSH(d_wav,  p->wav,     nwav, float);
-    PUSH(d_ridx, p->rec.idx, nrec, long long);
+    PUSH(d_ridx, p->rec.idx, nrec, int64_t);
     PUSH(d_rw,   p->rec.w,   nrec, float);
-    PUSH(d_node, node, (size_t)nnode,     long long);
+    PUSH(d_node, node, (size_t)nnode,     int64_t);
     PUSH(d_ptr,  ptr,  (size_t)nnode + 1, int);
     PUSH(d_esrc, esrc, (size_t)ne,        int);
     PUSH(d_ew,   ew,   (size_t)ne,        float);
