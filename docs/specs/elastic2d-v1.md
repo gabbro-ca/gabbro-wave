@@ -1,6 +1,6 @@
 # 2-D elastic velocity-stress finite differences with a free surface: spec, v1
 
-Updated 2026-12-20 09:16 MST
+Updated 2026-12-20 10:40 MST
 
 **Status: spec, written 2026-12-19 17:29 MST before any code of the
 tool**, per the spec-before-code rule (`CONTRIBUTING.md`). It governs
@@ -12,7 +12,8 @@ a horizontal force on the surface row; each change is marked where it
 was made.* *Amended 2026-12-20 08:57 MST: the explosive source, in sect. 1, 2, 3, 5,
 7, 8 (gate E8), 9, 10 and 11; each change is marked where it was
 made.* *Amended 2026-12-20 09:16 MST: the CUDA backend, sect. 12, with its
-agreement gate E9.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
+agreement gate E9.* *Amended 2026-12-20 10:40 MST: sect. 12, what a kernel is
+handed, measured.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
 by section for everything the two tools share, and says only what
 differs.
 
@@ -457,6 +458,15 @@ memory refused with both numbers. What is this tool's own:
   is now `src/wave`'s, shared with `acoustic2d`.
 - The host then holds five arrays on the padded grid, not ten, and
   `mem=` is checked against that.
+- **What a kernel is handed.** *Added 2026-12-20 10:40 MST, with the acoustic
+  spec's sect. 10.* This tool's kernels keep the stencil weights
+  inside the struct they take by value. At its size, 360 bytes, the
+  compiler reads them from the kernel's arguments; by pointer, the
+  change that made `acoustic2d` three times faster, measured no gain
+  here and 3 percent slower at order 8. A struct under about 160
+  bytes would be copied to every thread's stack, as `acoustic2d`'s
+  was: if this one is made smaller, measure again. The 32-bit
+  thread numbers and the sleeping wait are taken here too.
 
 **E9, the agreement gate.** On E1's fixture at 18 points (a vertical
 force and a horizontal one on the surface), E8's (an explosion half
@@ -487,4 +497,8 @@ gate.*
 Speed, not a gate, the same day and machine, a 1001 by 1001 model
 over 2000 steps: the card 1.2 s at order 4 and at order 8; the cpu
 17.0 s and 23.5 s with the flush, and 67.5 s at order 4 without it,
-so the flush is worth a factor of four here.
+so the flush is worth a factor of four here. *Measured 2026-12-20 10:40 MST, same
+machine, with the 32-bit thread numbers and the sleeping wait: the
+card 1.07 s at order 4 and 1.08 s at order 8 against 1.06 s and
+1.07 s before, the same bytes written, and the host's cpu time 0.14
+s against 0.82 s.*

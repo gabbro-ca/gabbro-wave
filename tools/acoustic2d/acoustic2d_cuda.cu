@@ -54,8 +54,8 @@ struct shape {
     int       npml;
     int       nl;           /* layer columns (or rows): 2 npml + 1, or 0 */
     long long sz;           /* the stride between columns: nz + 2 hw */
-    float     cx[WAVEFD_HW_MAX];
-    float     cz[WAVEFD_HW_MAX];
+    const float *cx;        /* the weights over dx, on the card */
+    const float *cz;        /* the weights over dz, on the card */
 };
 
 __device__ __forceinline__ long long at(const shape &g, int ix, int iz)
@@ -100,13 +100,13 @@ __global__ void step_v_kernel(const float *__restrict__ p, float *__restrict__ v
                               float *__restrict__ vz, const float *__restrict__ bxdt,
                               const float *__restrict__ bzdt, shape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       ix, iz;
     long long a;
 
-    if (idx >= (long long)g.nx * g.nz) return;
-    ix = (int)(idx / g.nz);
-    iz = (int)(idx % g.nz);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nz) return;
+    ix = (int)(idx / (unsigned)g.nz);
+    iz = (int)(idx % (unsigned)g.nz);
     a  = at(g, ix, iz);
     if (ix < g.nx - 1) vx[a] -= bxdt[a] * dx_fwd(g, p, a);
     if (iz < g.nz - 1) vz[a] -= bzdt[a] * dz_fwd(g, p, a);
@@ -117,14 +117,14 @@ __global__ void step_p_kernel(float *__restrict__ p, const float *__restrict__ v
                               const float *__restrict__ vz, const float *__restrict__ kdt,
                               shape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       ix, iz;
     long long a;
     float     s;
 
-    if (idx >= (long long)g.nx * g.nz) return;
-    ix = (int)(idx / g.nz);
-    iz = (int)(idx % g.nz);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nz) return;
+    ix = (int)(idx / (unsigned)g.nz);
+    iz = (int)(idx % (unsigned)g.nz);
     a  = at(g, ix, iz);
     s  = dx_bwd(g, vx, a);
     for (int m = 0; m < g.hw; m++) s += g.cz[m] * (vz[a + m] - vz[a - m - 1]);
@@ -137,14 +137,14 @@ __global__ void layer_vx_kernel(const float *__restrict__ p, float *__restrict__
                                 const float *__restrict__ xbh, const float *__restrict__ xah,
                                 shape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       c, ix, iz;
     long long a;
     float     v;
 
-    if (idx >= (long long)g.nl * g.nz) return;
-    c  = (int)(idx / g.nz);
-    iz = (int)(idx % g.nz);
+    if (idx >= (unsigned)g.nl * (unsigned)g.nz) return;
+    c  = (int)(idx / (unsigned)g.nz);
+    iz = (int)(idx % (unsigned)g.nz);
     ix = layer_index(g, c, g.nx);
     if (ix >= g.nx - 1 || xah[ix] == 0.0f) return;
     a  = at(g, ix, iz);
@@ -159,14 +159,14 @@ __global__ void layer_vz_kernel(const float *__restrict__ p, float *__restrict__
                                 const float *__restrict__ zbh, const float *__restrict__ zah,
                                 shape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       c, ix, iz;
     long long a;
     float     v;
 
-    if (idx >= (long long)g.nx * g.nl) return;
-    ix = (int)(idx / g.nl);
-    c  = (int)(idx % g.nl);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nl) return;
+    ix = (int)(idx / (unsigned)g.nl);
+    c  = (int)(idx % (unsigned)g.nl);
     iz = layer_index(g, c, g.nz);
     if (iz >= g.nz - 1 || zah[iz] == 0.0f) return;
     a  = at(g, ix, iz);
@@ -181,14 +181,14 @@ __global__ void layer_px_kernel(float *__restrict__ p, const float *__restrict__
                                 const float *__restrict__ xbn, const float *__restrict__ xan,
                                 shape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       c, ix, iz;
     long long a;
     float     v;
 
-    if (idx >= (long long)g.nl * g.nz) return;
-    c  = (int)(idx / g.nz);
-    iz = (int)(idx % g.nz);
+    if (idx >= (unsigned)g.nl * (unsigned)g.nz) return;
+    c  = (int)(idx / (unsigned)g.nz);
+    iz = (int)(idx % (unsigned)g.nz);
     ix = layer_index(g, c, g.nx);
     if (xan[ix] == 0.0f) return;
     a  = at(g, ix, iz);
@@ -203,14 +203,14 @@ __global__ void layer_pz_kernel(float *__restrict__ p, const float *__restrict__
                                 const float *__restrict__ zbn, const float *__restrict__ zan,
                                 shape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       c, ix, iz;
     long long a;
     float     s = 0.0f, v;
 
-    if (idx >= (long long)g.nx * g.nl) return;
-    ix = (int)(idx / g.nl);
-    c  = (int)(idx % g.nl);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nl) return;
+    ix = (int)(idx / (unsigned)g.nl);
+    c  = (int)(idx % (unsigned)g.nl);
     iz = layer_index(g, c, g.nz);
     if (zan[iz] == 0.0f) return;
     a  = at(g, ix, iz);
@@ -282,6 +282,11 @@ extern "C" int acoustic2d_cuda_probe(const char **reason)
     int                n = gb_cuda_probe(reason), k;
 
     if (n < 1) return 0;
+    /* wait for the card asleep, not spinning: the run then holds a
+     * fraction of a core for 3 percent more wall time (measured
+     * 2026-12-20). the flag binds only before the context exists,
+     * and this probe is the first to make one */
+    (void)cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
     err = cudaSetDevice(0);
     for (k = 0; err == cudaSuccess && k < (int)(sizeof fn / sizeof *fn); k++)
         err = cudaFuncGetAttributes(&at_, fn[k]);
@@ -321,6 +326,7 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     float          *d_xbn = NULL, *d_xan = NULL, *d_xbh = NULL, *d_xah = NULL;
     float          *d_zbn = NULL, *d_zan = NULL, *d_zbh = NULL, *d_zah = NULL;
     float          *d_wav = NULL, *d_out = NULL, *d_rw = NULL, *d_ew = NULL;
+    float          *d_cx = NULL, *d_cz = NULL;
     long long      *d_ridx = NULL, *d_node = NULL;
     int            *d_ptr = NULL, *d_esrc = NULL;
     int64_t        *node = NULL;
@@ -328,13 +334,20 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     float          *ew = NULL;
     size_t          free_b = 0, total_b = 0, need;
     shape           g;
-    int             nnode, ne = p->src.npt * p->src.per, n, m, rc = 0;
+    int             nnode, ne = p->src.npt * p->src.per, n, rc = 0;
 
     memset(&g, 0, sizeof g);
     g.nx = p->nx; g.nz = p->nz; g.hw = p->hw; g.npml = p->npml; g.nl = nl;
     g.sz = (long long)p->nz + 2 * p->hw;
-    for (m = 0; m < p->hw; m++) { g.cx[m] = p->cx[m]; g.cz[m] = p->cz[m]; }
 
+    /* a kernel numbers its threads in 32 bits: a 64-bit divide per
+     * thread is a call to a routine on the card */
+    if (ngrd > 2147483647LL) {
+        snprintf(msg, msgn, "the padded grid holds %lld points, more than the "
+                 "cuda backend numbers; run device=cpu", ngrd);
+        rc = -1;
+        goto done;
+    }
     /* the injection by node (src/wave) */
     nnode = wave_stencil_by_node(&p->src, &node, &ptr, &esrc, &ew);
     if (nnode < 0) { snprintf(msg, msgn, "out of memory"); rc = -1; goto done; }
@@ -343,7 +356,8 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     /* the card's memory against the run's, before anything is asked
      * of it: six fields, the layer, the tables, the wavelet, the gather */
     need = nfld * 4 * 6 + (nxl + nzl) * 4 * 2 + ((size_t)p->nx + (size_t)p->nz) * 4 * 4 +
-           nwav * 4 + nout * 4 + nrec * 12 + (size_t)ne * 20 + 64;
+           nwav * 4 + nout * 4 + nrec * 12 + (size_t)ne * 20 + 64 +
+           (size_t)WAVEFD_HW_MAX * 4 * 2;
     CK(cudaMemGetInfo(&free_b, &total_b));
     if (need > free_b) {
         snprintf(msg, msgn, "the run needs %.3g GB on the card and %.3g GB "
@@ -382,6 +396,13 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     PUSH(d_ptr,  ptr,  (size_t)nnode + 1, int);
     PUSH(d_esrc, esrc, (size_t)ne,        int);
     PUSH(d_ew,   ew,   (size_t)ne,        float);
+    /* the weights go to the card and the kernels take them by
+     * pointer: held in the shape, by value, a kernel copies them to
+     * every thread's stack before it reads one */
+    PUSH(d_cx, p->cx, (size_t)WAVEFD_HW_MAX, float);
+    PUSH(d_cz, p->cz, (size_t)WAVEFD_HW_MAX, float);
+    g.cx = d_cx;
+    g.cz = d_cz;
 
     wavefd_progress("acoustic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
@@ -426,6 +447,7 @@ done:
     cudaFree(d_zbn); cudaFree(d_zan); cudaFree(d_zbh); cudaFree(d_zah);
     cudaFree(d_wav); cudaFree(d_out); cudaFree(d_ridx); cudaFree(d_rw);
     cudaFree(d_node); cudaFree(d_ptr); cudaFree(d_esrc); cudaFree(d_ew);
+    cudaFree(d_cx);  cudaFree(d_cz);
     free(node);
     free(ptr);
     free(esrc);

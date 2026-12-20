@@ -1,6 +1,6 @@
 # 2-D acoustic finite differences: spec, v1
 
-Updated 2026-12-19 17:18 MST
+Updated 2026-12-20 10:40 MST
 
 **Status: spec, written 2026-12-19 before any code here**, per the
 spec-before-code rule (`CONTRIBUTING.md`). *Amended 2026-12-19 16:56
@@ -11,7 +11,8 @@ for orders 6 and 8 and W7's wording were restated from what was
 measured; each change is marked where it was made. Amended 2026-12-19 17:18 MST
 with the cuda backend, item 2: sect. 10 carries what was built and
 measured, and the denormal flush of sect. 3 became the parameter
-`flush=`.* It governs the tool
+`flush=`. Amended 2026-12-20 10:40 MST: what a kernel of sect. 10 is handed, and
+the card's speed, measured before and after.* It governs the tool
 `acoustic2d`, item 1 of phase 11's order of work (the core's ADR
 0070), and its CUDA backend, item 2 (sect. 10). The engine is the one
 the core's ADR 0079 builds full-waveform inversion on, and sect. 9
@@ -515,8 +516,20 @@ the movement of memory. The cpu backend is the reference.
   (`-ffp-contract=off`). The card then does the cpu's arithmetic
   operation for operation. Fusing would be 3 to 6 percent faster on
   the card (2.28 s against 2.43 s at order 4 on a 1001 by 1001 model
-  over 2000 steps) and would move the gather by
+  over 2000 steps, measured 2026-12-19 on the kernels as they then
+  were) and would move the gather by
   $5\times10^{-7}$ to $9\times10^{-7}$ of its largest value.
+- **What a kernel is handed.** *Added 2026-12-20 10:40 MST.* The plan's scalars
+  go to every kernel by value in one small struct; the stencil
+  weights go to the card once and the struct holds pointers to
+  them. As first built the weights were inside the struct, 96 bytes
+  in all, and the compiler had every thread copy the struct to its
+  own stack before reading a weight: each grid kernel ran 2.5 to 4
+  times slower than it had to. A kernel numbers its threads in 32
+  bits, since a 64-bit divide per thread is a routine call on the
+  card, and a padded grid of more than $2^{31}-1$ points is refused
+  on the card. The host waits for the card asleep, not spinning.
+  None of the three changes a sample of the gather.
 - **A card counts only when the build runs on it.** The probe asks
   the runtime for every kernel's image on device 0; a card of an
   architecture left out of `CUDA_ARCH` is named with the remedy, not
@@ -549,8 +562,15 @@ on every build, the suite holds the three `device=` behaviours above
 and that `flush=` moves the cpu gather by rounding alone.
 
 Speed, for the record and not a gate: on the 1001 by 1001 model over
-2000 steps the card takes 2.4 s at order 4 and at order 8, the cpu
-15.6 s and 20.8 s. The kernels are the plain ones; the roofline
+2000 steps the card took 2.4 s at order 4 and at order 8 as first
+built, the cpu 15.6 s and 20.8 s. *Measured 2026-12-20 10:40 MST, same machine,
+after the change above to what a kernel is handed: 0.72 s at order 4
+and 0.73 s at order 8 against 2.21 s and 2.24 s before it, the same
+bytes written; of that, the weights by pointer are 2.21 s to 0.71 s,
+the 32-bit thread numbers 2 to 3 percent, and the sleeping wait
+costs 3 percent of wall time and takes the host's cpu time from
+1.99 s to 0.10 s. About 0.25 s of every run is the CUDA context.*
+The kernels are the plain ones; the roofline
 measure of ADR 0070's exit is for the 3-D kernels and an A100.
 
 ## 11. The choices, and the rule that decided each
