@@ -1,6 +1,6 @@
 # 2-D elastic velocity-stress finite differences with a free surface: spec, v1
 
-Updated 2026-12-19 17:54 MST
+Updated 2026-12-20 08:57 MST
 
 **Status: spec, written 2026-12-19 17:29 MST before any code of the
 tool**, per the spec-before-code rule (`CONTRIBUTING.md`). It governs
@@ -9,7 +9,9 @@ ADR 0070). *Amended 2026-12-19 17:54 MST, the day the tool and its gates were
 built: the gates of sect. 8 carry their measured values, E1's gate
 was restated from what was measured, and sect. 5 gained the weight of
 a horizontal force on the surface row; each change is marked where it
-was made.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
+was made.* *Amended 2026-12-20 08:57 MST: the explosive source, in sect. 1, 2, 3, 5,
+7, 8 (gate E8), 9, 10 and 11; each change is marked where it was
+made.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
 by section for everything the two tools share, and says only what
 differs.
 
@@ -46,7 +48,13 @@ with $\lambda + 2\mu = \rho\,\alpha^2$ and $\mu = \rho\,\beta^2$ from
 the P velocity $\alpha$ and the S velocity $\beta$. The source is a
 line force per unit length, $\mathbf{f} = F(t)\,\hat{\mathbf{e}}\,
 \delta(\mathbf{x}-\mathbf{x}_s)$ in N/m, along $z$ (down) or along
-$x$: the wavelet is $F(t)$. The output is the particle velocity at
+$x$: the wavelet is $F(t)$. Or it is a line explosion, the isotropic
+moment per unit length $M(t)$ in N, whose body force is
+$-M(t)\,\nabla\delta(\mathbf{x}-\mathbf{x}_s)$ (Aki and Richards,
+2002, sect. 3.3): it takes $\dot M(t)\,\delta(\mathbf{x}-\mathbf{x}_s)$
+from the right side of the equations of $\sigma_{xx}$ and
+$\sigma_{zz}$, and the wavelet is the moment rate $\dot M(t)$ in N/s.
+*The explosion was added 2026-12-20 08:57 MST.* The output is the particle velocity at
 the receivers, in m/s for SI inputs. The top of the model is a free
 surface, $\sigma_{zz} = \sigma_{xz} = 0$ at $z = o_1$, unless the
 call says otherwise.
@@ -57,15 +65,15 @@ As the acoustic tool's (its sect. 2), with these differences.
 
 | file | meaning |
 |---|---|
-| the input (positional, or stdin) | the wavelet $F(t)$, a force per unit length in N/m; its time axis is the modelling time axis |
+| the input (positional, or stdin) | the wavelet: $F(t)$, a force per unit length in N/m, or with `source=explosion` $\dot M(t)$, a moment rate per unit length in N/s; its time axis is the modelling time axis |
 | `vp=`, `vs=` | $\alpha$ and $\beta$ in m/s, depth on axis 1 and $x$ on axis 2, positive and finite, $\beta < \alpha$ everywhere |
 | `den=` (optional) | $\rho$ in $\mathrm{kg/m^3}$; 1 everywhere when omitted |
 | `srcs=`, or `sx=` and `sz=`; `recs=` | coordinate tables, as the acoustic tool's |
 | the output | time on axis 1, receivers on axis 2, and on axis 3 the components `comp=` asks for |
 
 Parameters beyond the acoustic tool's `order=`, `npml=`, `pmlr=`,
-`jt=`, `flush=`, `mem=`: `source=fz` (the force's direction, `fz`
-down or `fx`), `comp=vz` (`vz`, `vx`, or `both`, which writes $v_x$
+`jt=`, `flush=`, `mem=`: `source=fz` (a force, `fz` down or `fx`, or
+`explosion`), `comp=vz` (`vz`, `vx`, or `both`, which writes $v_x$
 then $v_z$ on axis 3), and `free=y` (the top is a free surface; `n`
 puts the absorbing layer there too).
 
@@ -107,6 +115,11 @@ $$
 where $C\,D\,v$ stands for the three stress equations of sect. 1 and
 $D\,\sigma$ for the two divergences. The force enters at the half
 step as the mean of two wavelet samples, as the acoustic source does.
+An explosion enters the stresses instead, which step from
+$t_{n-1/2}$ to $t_{n+1/2}$: it takes
+$\Delta t\,J\,\dot M^n$ from $\sigma_{xx}$ and $\sigma_{zz}$ with the
+wavelet's own sample $n$, the middle of that step, and nothing is
+averaged.
 Precision and `flush=` are the acoustic spec's sect. 3.
 
 ## 4. The free surface
@@ -182,6 +195,20 @@ whole cells. *Added 2026-12-19 17:54 MST: without it E4 found reciprocity off by
 factor of two for a source on the surface, and with it E1 holds the
 horizontal force to Lamb's solution.*
 
+**An explosion is spread onto the nodes**, where the two normal
+stresses are, with the same Lagrange weights and the cell area and
+no modulus: the moment rate is a stress rate times an area already.
+Under a free surface it is spread onto the nodes **below** row 0.
+Row 0 has no $\sigma_{zz}$ to give, the surface holds it at zero, so
+the table is made on the rows from the first one down and is
+one-sided for a source between that row and the next. An explosion
+above the first row is refused. The limit of an explosion rising to
+the surface exists (it is a horizontal dipole of
+$2\mu/(\lambda+2\mu)$ of the moment, because $\partial_z u_z =
+-\lambda/(\lambda+2\mu)\,\partial_x u_x$ on a free surface) and is
+not built in v1. *Added 2026-12-20 08:57 MST; E8 holds the first row itself, the
+one-sided table and deeper sources to Garvin's solution.*
+
 ## 6. The absorbing boundary
 
 The acoustic spec's sect. 5, on each of the eight spatial derivatives
@@ -215,7 +242,8 @@ $\beta_{\min}/f_{\max}$. The line also says that a Rayleigh wave on a
 free surface wants more: E1 states how many points this method needs.
 
 **Also refused:** $\beta \ge \alpha$ anywhere, or $\beta$ not
-positive; `source=` or `comp=` not one of its values.
+positive; `source=` or `comp=` not one of its values; an explosion
+above the first row of the grid under a free surface (sect. 5).
 
 ## 8. Verification: the gates
 
@@ -291,6 +319,40 @@ passes.
 - **E6, the loop is linear and time-invariant,** as the acoustic W7,
   and `comp=both` is `comp=vx` and `comp=vz` side by side.
 - **E7, the refusals** of sect. 7, each leaving no output behind.
+- **E8, the explosion.** Three parts. *In a whole space* (`free=n`),
+  the source between nodes, against the closed form: the
+  displacement potential obeys the scalar wave equation with the
+  source $M/(\rho\alpha^2)$, so the radial velocity is
+  $-\partial_r(\dot M * G)/(2\pi\rho\alpha^2)$ with $G$ the 2-D
+  Green's function of the acoustic W1. Gate: **0.2 percent** of the
+  trace's largest value at 18 points per shortest S wavelength; this
+  fixes the source's size, sign and timing away from any surface.
+  *Buried under the free surface*, both components at surface
+  receivers 200 to 400 m away, against Garvin's (1956) solution, at
+  the depths of the first row under the surface, of half a row more
+  (where the table is one-sided), of three rows and of 100 m. The
+  reference is written by reciprocity: the velocity along a
+  direction at the receiver is the moment rate convolved with the
+  dilatation, at the source, of a unit impulsive force along that
+  direction at the receiver, and the dilatation at depth under a
+  surface force is one Cagniard integral with the phase of a P ray
+  alone, in closed form. Gate: **2 percent** at 36 points per
+  shortest S wavelength, E1's gate, since a shallow explosion's
+  record is mostly its Rayleigh wave; and the error falls as the
+  square of the spacing. *The two references against each other*:
+  the same dilatation from E2's boundary-condition solve summed over
+  discrete wavenumbers. Gate: **0.5 percent**, E3's.
+  *Measured 2026-12-20 08:57 MST: a whole space 0.06 percent; against Garvin's
+  solution 1.3 percent at the first row, 1.3 percent half a row
+  under it, 1.2 percent at three rows and 0.05 percent at 100 m;
+  order 1.96 in the spacing; the references agree to 0.05 percent.
+  Two faults were put in and taken out: a table that reached the
+  surface row gave 2.3 percent half a row under the first, and the
+  mean of two wavelet samples in place of sample $n$ gave 2 percent
+  in the whole space. The discrete wavenumber sum needed twice the
+  imaginary frequency E2's uses: a buried source sends P along the
+  surface strongly enough that the nearest of the periodic sources
+  wrapped into the record at 1 percent.*
 
 ## 9. The choices, and the rule that decided each
 
@@ -298,7 +360,9 @@ passes.
 |---|---|
 | Stress imaging on the row of the normal stresses, velocity differences lowered toward the surface | correct computation: the surface lies exactly on a grid row and the method's cost is measured by E1; and documentation: four sentences state it completely |
 | Velocities at the wavelet's time levels, stresses half a step off | correct computation: what is recorded is on the time axis the output states, with no averaging |
-| The source is a force per unit length; no explosive source in v1 | each feature here has a gate, and Lamb's problem is a force's; an explosive source wants Garvin's solution as its gate |
+| The source is a force per unit length, or an explosion | each feature here has a gate: Lamb's problem is a force's and Garvin's an explosion's. *Until 2026-12-20 08:57 MST v1 had no explosion, for want of that gate.* |
+| An explosion's wavelet is its moment rate | interoperability: the moment is what a seismic source is stated in, and it does not depend on the medium at the source. In a fluid it is `acoustic2d`'s volume rate $q$ times $\lambda = \rho\alpha^2$ |
+| An explosion lies on the first row under a free surface or deeper | correct computation: the surface row has no $\sigma_{zz}$, and a table that reached it measured 2.3 percent against Garvin's solution where the one-sided table measures 1.3 |
 | The stability limit is the cautious one and is said not to be proved | documentation: the spec says what is known. A refusal is still the right behaviour past it |
 | A fluid is refused | correct computation: a fluid beside a solid on this grid is not verified here, and the acoustic tool exists |
 | One reference per gate and a gate between the references | reproducibility of the tests themselves: a reference nobody checked is a second opinion, not a gate |
@@ -306,16 +370,20 @@ passes.
 ## 10. What v1 does not do
 
 A CUDA backend (the acoustic one is the pattern; this tool's plan and
-cpu loop are laid out the same way for it); explosive and
-moment-tensor sources; stress or pressure receivers; a fluid layer;
+cpu loop are laid out the same way for it); moment-tensor sources
+other than the explosion, and an explosion on the free surface
+itself; stress or pressure receivers; a fluid layer;
 attenuation; anisotropy; snapshots; 3-D (item 4); topography (item
 5).
 
 ## 11. Sources
 
 Each journal article was checked against its DOI (Crossref,
-2026-12-19) before it was cited; the book has none.
+2026-12-19; Garvin's at doi.org, 2026-12-20) before it was cited; the
+books have none.
 
+- Aki, K., and Richards, P. G., 2002, Quantitative seismology, 2nd
+  edition: University Science Books.
 - Bouchon, M., and Aki, K., 1977, Discrete wave-number representation
   of seismic-source wave fields: Bulletin of the Seismological Society
   of America, 67, 259-277, doi:10.1785/BSSA0670020259.
@@ -326,6 +394,9 @@ Each journal article was checked against its DOI (Crossref,
   seismograms with the reflectivity method and comparison with
   observations: Geophysical Journal of the Royal Astronomical Society,
   23, 417-433, doi:10.1111/j.1365-246X.1971.tb01834.x.
+- Garvin, W. W., 1956, Exact transient solution of the buried line
+  source problem: Proceedings of the Royal Society of London A, 234,
+  528-541, doi:10.1098/rspa.1956.0055.
 - Graves, R. W., 1996, Simulating seismic wave propagation in 3D
   elastic media using staggered-grid finite differences: Bulletin of
   the Seismological Society of America, 86, 1091-1106,
