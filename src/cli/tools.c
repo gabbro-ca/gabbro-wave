@@ -180,6 +180,144 @@ static const char *const refs_acoustic2d[] = {
     "Walden, J., 1999, On the approximation of singular source terms in differential equations: Numerical Methods for Partial Differential Equations, 15, 503-520, doi:10.1002/(SICI)1098-2426(199907)15:4<503::AID-NUM6>3.0.CO;2-Q.",
 };
 
+static const gb_param params_elastic2d[] = {
+    { "vp",     "string", "none",
+      "the P velocity model in m/s; must be given", NULL, "in" },
+    { "vs",     "string", "none",
+      "the S velocity model in m/s, on the grid of vp=; must be "
+      "given", NULL, "in" },
+    { "den",    "string", "none",
+      "the density model in kg/m^3, on the grid of vp=; 1 "
+      "everywhere when omitted", NULL, "in" },
+    { "srcs",   "string", "none",
+      "the source coordinates, a table of x then z in metres; or "
+      "give sx= and sz=", NULL, "in" },
+    { "sx",     "float",  "none",
+      "x of one source in metres, with sz=, in place of srcs=", NULL, NULL },
+    { "sz",     "float",  "none",
+      "depth of one source in metres, with sx=, in place of srcs=", NULL, NULL },
+    { "recs",   "string", "none",
+      "the receiver coordinates, a table of x then z in metres; "
+      "must be given", NULL, "in" },
+    { "source", "enum",   "fz",
+      "the force's direction: fz along z, down, or fx along x", "fz,fx", NULL },
+    { "comp",   "enum",   "vz",
+      "the component written: vz, vx, or both, vx then vz on axis 3", "vz,vx,both", NULL },
+    { "free",   "bool",   "y",
+      "the top of the model is a free surface; n puts the absorbing "
+      "layer there too", NULL, NULL },
+    { "order",  "int",    "4",
+      "the order of the spatial differences, even, from 2 to 16", NULL, NULL },
+    { "npml",   "int",    "20",
+      "cells of absorbing layer added outside the model on each "
+      "side but a free surface; 0 leaves reflecting edges", NULL, NULL },
+    { "pmlr",   "float",  "1e-6",
+      "the layer's theoretical reflection coefficient at normal "
+      "incidence, between 0 and 1", NULL, NULL },
+    { "jt",     "int",    "1",
+      "write every jt-th time step", NULL, NULL },
+    { "flush",  "bool",   "y",
+      "on x86, take numbers under 1.2e-38 as zero in the time loop: "
+      "faster while a wavefront crosses the grid, the gather moved "
+      "by rounding alone; n keeps them", NULL, NULL },
+    { "mem",    "float",  "70 percent of the memory limit",
+      "gigabytes of memory the tool may hold: the models, ten "
+      "arrays on the padded grid, the wavelet and the gather; the "
+      "need is stated and refused when it exceeds mem=, rather than "
+      "failing in malloc", NULL, NULL },
+};
+static const char desc_elastic2d[] =
+    "The particle velocity at the receivers of recs= for the line forces\n"
+    "of srcs= (or the one at sx=, sz=) in the 2-D isotropic elastic medium\n"
+    "of vp=, vs= and den=, by finite differences of velocity and stress on\n"
+    "a staggered grid: second order in time, of the even order order= in\n"
+    "space (docs/specs/elastic2d-v1.md). The motion is P-SV, in the plane\n"
+    "of the model.\n"
+    "\n"
+    "The input is the wavelet, " GB_CLI_PREFIX "wavelet's output, and its time axis is\n"
+    "the modelling time axis, as in " GB_CLI_PREFIX "acoustic2d: the time step is its\n"
+    "d1, the steps are its n1, nothing is resampled. The wavelet is the\n"
+    "force per unit length F(t) in N/m, along z (source=fz, down) or along\n"
+    "x (source=fx). One wavelet trace is fired at every source; a wavelet\n"
+    "of one trace per source fires each its own. The fields start at rest.\n"
+    "\n"
+    "The models have depth on axis 1 (down) and x on axis 2, in metres;\n"
+    "vp= and vs= are in m/s, vs below vp everywhere and above zero (a\n"
+    "fluid is " GB_CLI_PREFIX "acoustic2d's), and den= is in kg/m^3, 1 when omitted.\n"
+    "Coordinates are tables, n1 = 2 (x then z in metres) by n2 = points,\n"
+    "and may lie between nodes: a force is spread and a receiver read with\n"
+    "the Lagrange weights of order= points per axis on the grid of its own\n"
+    "component.\n"
+    "\n"
+    "free=y, the default, makes the top of the model a free surface, by\n"
+    "stress imaging on the model's first row: the normal stress is zero\n"
+    "there, the stresses above are its odd images, and the differences of\n"
+    "velocity are taken at lower order on the rows just under it. A force\n"
+    "or a receiver may lie on the surface itself. A Rayleigh wave wants a\n"
+    "finer grid than a body wave, whatever order= is: its error falls as\n"
+    "the square of the grid spacing and grows with distance, about 1.2\n"
+    "percent of the trace's largest value per S wavelength of offset (at\n"
+    "the wavelet's peak frequency) at 18 points per shortest S wavelength,\n"
+    "and a quarter of that at 36 (measured on Lamb's problem). npml= cells\n"
+    "of convolutional\n"
+    "perfectly matched layer are added on the two sides and underneath,\n"
+    "and with free=n above too.\n"
+    "\n"
+    "Refused: a wavelet whose d1 is past the stability limit of this model\n"
+    "and order=, with the limit in the message. Warned of, on stderr, and\n"
+    "the run goes on: a grid too coarse for the wavelet at the slowest S\n"
+    "velocity, and a wavelet whose first sample is not near zero.\n"
+    "\n"
+    "Output: time on axis 1 (every jt=-th step, from the wavelet's o1),\n"
+    "receivers on axis 2 in the order of recs=, and with comp=both the\n"
+    "components on axis 3, vx then vz; elastic2d_comp= in the header names\n"
+    "them. The models, ten arrays on the padded grid, the wavelet and the\n"
+    "gather are held in memory, and the need is stated against mem= first.\n"
+    "One call is one process on one core. Float data only. flush= is\n"
+    "" GB_CLI_PREFIX "acoustic2d's.\n"
+    "\n"
+    "Progress: an updating stderr line on a terminal and the total\n"
+    "runtime, lines and the setup under verbose=y, nothing when stderr is\n"
+    "redirected.\n";
+static const char *const usage_elastic2d[] = {
+    "" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] wav.rsf out.rsf",
+    "" GB_CLI_PREFIX "wavelet n1=2001 d1=0.0005 freq=10 t0=0.15 | " GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf den=den.rsf srcs=srcs.rsf recs=recs.rsf comp=both > gather.rsf",
+};
+static const gb_input inputs_elastic2d[] = {
+    { "wav.rsf", "one", "float",
+      "the wavelet, a force per unit length in N/m, time on axis 1 (its d1 is the time step and its n1 the steps), one trace or one per source on axis 2; stdin when no file is named" },
+    { "vp=vp.rsf", "one", "float",
+      "the P velocity in m/s, depth on axis 1 (down) and x on axis 2, in metres" },
+    { "vs=vs.rsf", "one", "float",
+      "the S velocity in m/s, on the grid of vp=, above zero and below vp= everywhere" },
+    { "den=den.rsf", "one or none", "float",
+      "the density in kg/m^3, on the grid of vp=; 1 everywhere when omitted" },
+    { "srcs=srcs.rsf", "one or none", "float",
+      "source coordinates, n1 = 2 (x then z in metres), n2 = sources; or give sx= and sz=" },
+    { "recs=recs.rsf", "one", "float",
+      "receiver coordinates, n1 = 2 (x then z in metres), n2 = receivers" },
+};
+static const gb_example examples_elastic2d[] = {
+    { "A vertical force on the free surface of a half-space, both components at two surface receivers",
+      "" GB_CLI_PREFIX "spike n1=41 n2=81 d1=5 d2=5 mag=1732 > vp.rsf\n" GB_CLI_PREFIX "spike n1=41 n2=81 d1=5 d2=5 mag=1000 > vs.rsf\n" GB_CLI_PREFIX "spike n1=2 n2=2 nsp=4 k1=1,2,1,2 k2=1,1,2,2 mag=200,0,300,0 > recs.rsf\n" GB_CLI_PREFIX "wavelet n1=401 d1=0.001 freq=8 t0=0.2 |\n" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=100 sz=0 comp=both jt=4 |\n" GB_CLI_PREFIX "in",
+      "n3=2           d3=1           o3=0          label3=\"Component\" unit3=\"\"", 0,
+      NULL, NULL },
+    { "An S velocity that is not below the P velocity is refused",
+      "" GB_CLI_PREFIX "spike n1=41 n2=81 d1=5 d2=5 mag=1000 > vp.rsf\n" GB_CLI_PREFIX "spike n1=2 n2=1 nsp=2 k1=1,2 mag=200,0 > recs.rsf\n" GB_CLI_PREFIX "wavelet n1=401 d1=0.001 freq=8 t0=0.2 |\n" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vp.rsf recs=recs.rsf sx=100 sz=0 > gather.rsf",
+      "elastic2d: vs= is not below vp= at sample 1 of axis 1 and 1 of axis 2 (1000 against 1000 m/s)", 1,
+      NULL, NULL },
+};
+static const char *const refs_elastic2d[] = {
+    "Virieux, J., 1986, P-SV wave propagation in heterogeneous media: Velocity-stress finite-difference method: Geophysics, 51, 889-901, doi:10.1190/1.1442147.",
+    "Levander, A. R., 1988, Fourth-order finite-difference P-SV seismograms: Geophysics, 53, 1425-1436, doi:10.1190/1.1442422.",
+    "Graves, R. W., 1996, Simulating seismic wave propagation in 3D elastic media using staggered-grid finite differences: Bulletin of the Seismological Society of America, 86, 1091-1106, doi:10.1785/BSSA0860041091.",
+    "Robertsson, J. O. A., 1996, A numerical free-surface condition for elastic/viscoelastic finite-difference modeling in the presence of topography: Geophysics, 61, 1921-1934, doi:10.1190/1.1444107.",
+    "Roden, J. A., and Gedney, S. D., 2000, Convolution PML (CPML): An efficient FDTD implementation of the CFS-PML for arbitrary media: Microwave and Optical Technology Letters, 27, 334-339, doi:10.1002/1098-2760(20001205)27:5<334::AID-MOP14>3.0.CO;2-A.",
+    "Komatitsch, D., and Martin, R., 2007, An unsplit convolutional perfectly matched layer improved at grazing incidence for the seismic wave equation: Geophysics, 72, SM155-SM167, doi:10.1190/1.2757586.",
+    "Moczo, P., Kristek, J., Vavrycuk, V., Archuleta, R. J., and Halada, L., 2002, 3D heterogeneous staggered-grid finite-difference modeling of seismic motion with volume harmonic and arithmetic averaging of elastic moduli and densities: Bulletin of the Seismological Society of America, 92, 3042-3066, doi:10.1785/0120010167.",
+    "Kristek, J., Moczo, P., and Archuleta, R. J., 2002, Efficient methods to simulate planar free surface in the 3D 4th-order staggered-grid finite-difference schemes: Studia Geophysica et Geodaetica, 46, 355-381, doi:10.1023/A:1019866422821.",
+};
+
 #define NP(a) (int)(sizeof (a) / sizeof (a)[0])
 
 const gb_tool gb_tools[] = {
@@ -189,6 +327,12 @@ const gb_tool gb_tools[] = {
       inputs_acoustic2d, NP(inputs_acoustic2d),
       examples_acoustic2d, NP(examples_acoustic2d),
       refs_acoustic2d, NP(refs_acoustic2d), 0, gb_tool_acoustic2d, "cpu,cuda" },
+    { "elastic2d", "2-D elastic finite-difference modelling of a gather of particle velocity under a free surface.",
+      desc_elastic2d, usage_elastic2d, NP(usage_elastic2d),
+      params_elastic2d, NP(params_elastic2d),
+      inputs_elastic2d, NP(inputs_elastic2d),
+      examples_elastic2d, NP(examples_elastic2d),
+      refs_elastic2d, NP(refs_elastic2d), 0, gb_tool_elastic2d, NULL },
 };
 
 const int gb_tool_count = (int)(sizeof gb_tools / sizeof gb_tools[0]);

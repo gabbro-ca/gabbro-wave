@@ -81,11 +81,13 @@ typedef struct {
  * with a halo of hw cells (a field's element (i2, i1) is at
  * (i2 + hw) * (n1 + 2 hw) + (i1 + hw)): xi1[i], xi2[i] the positions
  * in grid units along axes 1 and 2, sh1, sh2 the offset of the field
- * from the nodes (0 or 0.5), npts the points per axis. returns 0, or
- * -1 out of memory */
+ * from the nodes (0 or 0.5), m1, m2 the points the field holds along
+ * each axis (the nodes, or one fewer for a field at the half points
+ * between them), which the stencil stays inside, npts the points per
+ * axis. returns 0, or -1 out of memory */
 int  wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
                        const double *xi2, double sh1, double sh2,
-                       int n1, int n2, int hw, int npts);
+                       int n1, int m1, int m2, int hw, int npts);
 void wave_stencil_free(wave_stencil *s);
 
 /* a time loop's arithmetic mode (spec sect. 3, precision): on x86,

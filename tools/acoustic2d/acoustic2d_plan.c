@@ -248,8 +248,8 @@ int acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
         xi2[m] = (j->sxz[2 * m]     - g->o2) / dx + (double)j->npml;
         xi1[m] = (j->sxz[2 * m + 1] - g->o1) / dz + (double)j->npml;
     }
-    if (wave_stencil_make(&p->src, j->nsrc, xi1, xi2, 0.0, 0.0, p->nz, p->nx,
-                          hw, 2 * hw) != 0) {
+    if (wave_stencil_make(&p->src, j->nsrc, xi1, xi2, 0.0, 0.0, p->nz, p->nz,
+                          p->nx, hw, 2 * hw) != 0) {
         snprintf(msg, msgn, "out of memory");
         goto out;
     }
@@ -257,8 +257,8 @@ int acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
         xi2[m] = (j->rxz[2 * m]     - g->o2) / dx + (double)j->npml;
         xi1[m] = (j->rxz[2 * m + 1] - g->o1) / dz + (double)j->npml;
     }
-    if (wave_stencil_make(&p->rec, j->nrec, xi1, xi2, 0.0, 0.0, p->nz, p->nx,
-                          hw, 2 * hw) != 0) {
+    if (wave_stencil_make(&p->rec, j->nrec, xi1, xi2, 0.0, 0.0, p->nz, p->nz,
+                          p->nx, hw, 2 * hw) != 0) {
         snprintf(msg, msgn, "out of memory");
         goto out;
     }

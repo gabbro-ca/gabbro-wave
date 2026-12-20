@@ -142,7 +142,7 @@ out:
 
 int wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
                       const double *xi2, double sh1, double sh2,
-                      int n1, int n2, int hw, int npts)
+                      int n1, int m1, int m2, int hw, int npts)
 {
     double  w1[WAVEFD_ORDER_MAX], w2[WAVEFD_ORDER_MAX];
     int64_t stride = (int64_t)n1 + 2 * hw;
@@ -157,8 +157,8 @@ int wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
         int64_t *idx = s->idx + (size_t)i * (size_t)s->per;
         float   *w   = s->w   + (size_t)i * (size_t)s->per;
 
-        wavefd_lagrange(xi1[i] - sh1, n1, npts, &k1, w1);
-        wavefd_lagrange(xi2[i] - sh2, n2, npts, &k2, w2);
+        wavefd_lagrange(xi1[i] - sh1, m1, npts, &k1, w1);
+        wavefd_lagrange(xi2[i] - sh2, m2, npts, &k2, w2);
         for (b = 0; b < npts; b++) {
             for (a = 0; a < npts; a++) {
                 idx[b * npts + a] = ((int64_t)k2 + b + hw) * stride + k1 + a + hw;
