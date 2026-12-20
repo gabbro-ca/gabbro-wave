@@ -1,6 +1,6 @@
 # gabbro-wave
 
-Updated 2026-12-19 16:56 MST
+Updated 2026-12-19 17:18 MST
 
 Wave modelling for gabbro: finite-difference engines, acoustic first,
 as a 1.x sibling of the core,
@@ -9,10 +9,10 @@ as a 1.x sibling of the core,
 here gates the release, and 1.0's promise, a passive and continuous
 processing framework, is unchanged.
 
-**Status: item 1 of the order below is built, 2026-12-19.** The
-repository holds one tool, `acoustic2d` (2-D acoustic finite
-differences on the cpu), its specification
-(`docs/specs/acoustic2d-v1.md`) and its gates
+**Status: items 1 and 2 of the order below are built, 2026-12-19.**
+The repository holds one tool, `acoustic2d` (2-D acoustic finite
+differences, with a cpu backend and a cuda backend), its
+specification (`docs/specs/acoustic2d-v1.md`) and its gates
 (`tests/test_acoustic2d.py`), beside the core pin, the ci that runs
 the core's gates against this tree, and a stub python package.
 [`tools/README.md`](tools/README.md) lists the tools and what each
@@ -56,9 +56,24 @@ git clone https://github.com/gabbro-ca/gabbro.git ../gabbro
 git -C ../gabbro checkout "$tag"                # the core at the pin
 make core-pin CORE=../gabbro                    # the checkout is at the pin's sha
 make CORE=../gabbro                             # build/gbwave and build/gbacoustic2d
-make test CORE=../gabbro                        # the gates of the spec, W1 to W8
+make test CORE=../gabbro                        # the gates of the spec, W1 to W9
 make examples CORE=../gabbro                    # every example of the manual runs
 ```
+
+With a card, nvcc of the CUDA 12.x line and a C++ compiler:
+
+```sh
+make GB_WITH_CUDA=1 CORE=../gabbro              # build-cuda/, both backends
+make agreement CORE=../gabbro                   # the gates, with W9 on the card
+```
+
+A tool with two backends takes `device=`: `auto` (the default) runs
+the card when one is usable and otherwise the cpu with one stderr
+line saying why, `cuda` refuses without a card, `cpu` forces the cpu
+path. A build without `GB_WITH_CUDA=1` is the cpu build exactly. The
+cpu backend is the reference: the agreement gate holds the card to it
+at one part in ten thousand, and under `flush=n` the two write the
+same bytes.
 
 The binary is one launcher, `gbwave`, with each tool linked beside it
 under its own name: `gbacoustic2d ...` and `gbwave acoustic2d ...`

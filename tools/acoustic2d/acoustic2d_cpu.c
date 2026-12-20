@@ -308,14 +308,14 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
                        size_t msgn)
 {
     state    s;
-    unsigned mode;
+    unsigned mode = 0;
     int      n;
 
     if (state_alloc(p, &s) != 0) {
         snprintf(msg, msgn, "out of memory");
         return -1;
     }
-    mode = wavefd_denormals_off();
+    if (p->flush) mode = wavefd_denormals_off();
     wavefd_progress("acoustic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
         if (n % p->jt == 0) sample(p, &s, n / p->jt, out);
@@ -327,7 +327,7 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
         inject(p, &s, n);
         wavefd_progress("acoustic2d", p->progress, n + 1, p->nt - 1);
     }
-    wavefd_denormals_restore(mode);
+    if (p->flush) wavefd_denormals_restore(mode);
     state_free(&s);
     return 0;
 }

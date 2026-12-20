@@ -41,36 +41,45 @@ const int gb_universal_count =
     (int)(sizeof gb_universal_params / sizeof gb_universal_params[0]);
 
 static const gb_param params_acoustic2d[] = {
-    { "vel",   "string", "none",
+    { "vel",    "string", "none",
       "the velocity model in m/s; must be given", NULL, "in" },
-    { "den",   "string", "none",
+    { "den",    "string", "none",
       "the density model in kg/m^3, on the grid of vel=; 1 "
       "everywhere when omitted", NULL, "in" },
-    { "srcs",  "string", "none",
+    { "srcs",   "string", "none",
       "the source coordinates, a table of x then z in metres; or "
       "give sx= and sz=", NULL, "in" },
-    { "sx",    "float",  "none",
+    { "sx",     "float",  "none",
       "x of one source in metres, with sz=, in place of srcs=", NULL, NULL },
-    { "sz",    "float",  "none",
+    { "sz",     "float",  "none",
       "depth of one source in metres, with sx=, in place of srcs=", NULL, NULL },
-    { "recs",  "string", "none",
+    { "recs",   "string", "none",
       "the receiver coordinates, a table of x then z in metres; "
       "must be given", NULL, "in" },
-    { "order", "int",    "4",
+    { "order",  "int",    "4",
       "the order of the spatial differences, even, from 2 to 16", NULL, NULL },
-    { "npml",  "int",    "20",
+    { "npml",   "int",    "20",
       "cells of absorbing layer added outside the model on each "
       "side; 0 leaves reflecting edges", NULL, NULL },
-    { "pmlr",  "float",  "1e-6",
+    { "pmlr",   "float",  "1e-6",
       "the layer's theoretical reflection coefficient at normal "
       "incidence, between 0 and 1", NULL, NULL },
-    { "jt",    "int",    "1",
+    { "jt",     "int",    "1",
       "write every jt-th time step", NULL, NULL },
-    { "mem",   "float",  "70 percent of the memory limit",
+    { "flush",  "bool",   "y",
+      "on x86, take numbers under 1.2e-38 as zero in the cpu loop: "
+      "faster while a wavefront crosses the grid, the gather moved "
+      "by rounding alone; n keeps them, and the cpu and cuda "
+      "gathers are then the same bytes", NULL, NULL },
+    { "mem",    "float",  "70 percent of the memory limit",
       "gigabytes of memory the tool may hold: the models, six "
       "arrays on the padded grid, the wavelet and the gather; the "
       "need is stated and refused when it exceeds mem=, rather than "
       "failing in malloc", NULL, NULL },
+    { "device", "string", "auto",
+      "backend: auto runs the gpu when one is usable, else the cpu "
+      "with a stderr notice; cuda requires the gpu or refuses; cpu "
+      "forces the cpu path", NULL, NULL },
 };
 static const char desc_acoustic2d[] =
     "The pressure at the receivers of recs= for the line sources of srcs=\n"
@@ -112,13 +121,29 @@ static const char desc_acoustic2d[] =
     "the need is stated against mem= first. One call is one process on one\n"
     "core; many shots are many calls. Float data only.\n"
     "\n"
+    "Backends (device=): the cuda backend runs the time loop on the card,\n"
+    "one kernel per operator of the cpu loop and in its arithmetic, in\n"
+    "single precision as the cpu does; the fields are then the card's, and\n"
+    "a run larger than the card's free memory is refused. The cpu backend\n"
+    "is the reference, and the agreement gate holds the card to it at 1e-4\n"
+    "of the gather's largest value (W9).\n"
+    "\n"
+    "Denormal numbers (flush=): ahead of a wavefront the fields decay\n"
+    "through values under 1.2e-38, on which an x86 processor is some\n"
+    "hundred times slower. flush=y, the default, takes them as zero in the\n"
+    "cpu loop on x86, which runs a few times faster while a front crosses\n"
+    "the grid and moves the gather by rounding alone (some 1e-7 of its\n"
+    "largest value). flush=n keeps them: the cpu gather is then the cuda\n"
+    "gather bit for bit. Other processors and the card pay no such cost,\n"
+    "and flush= changes nothing there.\n"
+    "\n"
     "Progress: an updating stderr line on a terminal (steps done, time\n"
     "elapsed and left) and the total runtime, lines under verbose=y,\n"
     "nothing when stderr is redirected. verbose=y also prints the setup:\n"
     "the padded grid, the stability limit, and the two frequencies read\n"
     "from the wavelet's spectrum.\n";
 static const char *const usage_acoustic2d[] = {
-    "" GB_CLI_PREFIX "acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [mem=...] wav.rsf out.rsf",
+    "" GB_CLI_PREFIX "acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "" GB_CLI_PREFIX "wavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | " GB_CLI_PREFIX "acoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf",
 };
 static const gb_input inputs_acoustic2d[] = {
@@ -163,7 +188,7 @@ const gb_tool gb_tools[] = {
       params_acoustic2d, NP(params_acoustic2d),
       inputs_acoustic2d, NP(inputs_acoustic2d),
       examples_acoustic2d, NP(examples_acoustic2d),
-      refs_acoustic2d, NP(refs_acoustic2d), 0, gb_tool_acoustic2d, NULL },
+      refs_acoustic2d, NP(refs_acoustic2d), 0, gb_tool_acoustic2d, "cpu,cuda" },
 };
 
 const int gb_tool_count = (int)(sizeof gb_tools / sizeof gb_tools[0]);

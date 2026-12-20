@@ -1,6 +1,6 @@
 # Provenance log, gabbro-wave
 
-Updated 2026-12-19 16:56 MST
+Updated 2026-12-19 17:18 MST
 
 Running record of every external source consulted, per module, for
 this repository. Updated in the same PR as the code that consulted
@@ -79,6 +79,29 @@ The log starts 2026-11-09, the day the repository was scaffolded
              Devito was read.
 - copied?:   no. the wavelet's spectrum calls the core's vendored
              PocketFFT, compiled from the core checkout at the pin.
+
+### tools/acoustic2d/acoustic2d_cuda.cu, src/cli/cuda_probe.cu, the Makefile's cuda build, tests/test_acoustic2d.py (W9)
+- source:    the core's docs/design/gpu-device-story.md (the
+             `[device]` table, `device=`, the probe seam, the
+             agreement gate) and docs/design/cuda-toolchain-pin.md as
+             the passive sibling's Makefile carries it; the passive
+             sibling's src/cli/cuda_probe.cu, its Makefile's cuda
+             rules, and the probe and the error handling of its
+             tools/arraybeam/arraybeam_cuda.cu, as the family's
+             pattern for a cuda backend. the NVIDIA CUDA runtime's
+             documented interface (cudaMalloc, cudaMemcpy,
+             cudaFuncGetAttributes, cudaMemGetInfo) and nvcc's
+             documented `--fmad` switch.
+- consulted: 2026-12-19
+- by:        aaronjgirard
+- what:      the layout of a second backend and its build; the
+             kernels are the cpu backend's operators, written from
+             docs/specs/acoustic2d-v1.md. src/cli/cuda_probe.cu is the
+             passive sibling's file, this project's own work under the
+             same licence, carried over with its month changed.
+- copied?:   src/cli/cuda_probe.cu, from gabbro-passive at its
+             origin/main, Apache-2.0, the gabbro authors' own. nothing
+             else.
 
 ## Every tool, one line each
 

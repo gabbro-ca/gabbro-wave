@@ -39,7 +39,7 @@ int acoustic2d_layer_index(const acoustic2d_plan *p, int c, int n)
     return c < p->npml ? c : n - 1 - p->npml + (c - p->npml);
 }
 
-int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto)
+int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto, int cuda)
 {
     const int64_t hw  = j->order / 2;
     const int64_t nx  = (int64_t)j->grid.n2 + 2 * j->npml;
@@ -53,11 +53,16 @@ int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto)
     need += (int64_t)j->nwtr * j->nt * 4;                       /* wav */
     need += (int64_t)j->nrec * nto * 4;                         /* out */
     need += ((int64_t)j->nsrc + j->nrec) * 16;                  /* sxz, rxz */
-    need += fld * 4 * 6;                                        /* kdt, bxdt, bzdt, p, vx, vz */
+    need += fld * 4 * 3;                                        /* kdt, bxdt, bzdt */
     need += (nx + nz) * 4 * 4;                                  /* the layer's profiles */
-    need += lay * (nx + nz) * 4 * 2;                            /* the memory variables */
     need += ((int64_t)j->nsrc + j->nrec) * per * 12;            /* the stencils */
-    need += nz * 4;                                             /* acc */
+    if (cuda) {
+        need += (int64_t)j->nsrc * per * 24;                    /* the injection by node */
+    } else {
+        need += fld * 4 * 3;                                    /* p, vx, vz */
+        need += lay * (nx + nz) * 4 * 2;                        /* the memory variables */
+        need += nz * 4;                                         /* acc */
+    }
     return need;
 }
 
@@ -173,6 +178,7 @@ int acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
     p->dt       = j->dt;
     p->wav      = j->wav;
     p->progress = j->progress;
+    p->flush    = j->flush;
     p->area_inv = (float)(1.0 / (dx * dz));
     for (m = 0; m < hw; m++) {
         p->cx[m] = (float)(p->coef[m] / dx);
