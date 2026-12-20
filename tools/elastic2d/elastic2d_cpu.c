@@ -368,8 +368,33 @@ static void layer_v(const elastic2d_plan *p, state *s)
 
 /* ---- injection and sampling: one table, two directions (sect. 5) --- */
 
-/* v <- v + dt b J Fbar, Fbar the mean of wavelet samples n, n + 1,
- * on the grid of the force's component */
+/* an explosion: sxx and szz <- them - dt J Mdot, Mdot the wavelet's
+ * sample n, on the nodes. the stresses step from n - 1/2 to n + 1/2,
+ * so sample n is at the middle of their step */
+static void inject_s(const elastic2d_plan *p, state *s, int n)
+{
+    const wave_stencil *st  = &p->src;
+    const wave_real     dtf = (wave_real)p->dt;
+    int                 i, k;
+
+    if (p->source != ELASTIC2D_EXPLOSION) return;
+    for (i = 0; i < st->npt; i++) {
+        const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
+        const float    amp = w[n] * p->area_inv;
+        const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
+        const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
+
+        for (k = 0; k < st->per; k++) {
+            const wave_real add = dtf * (wgt[k] * amp);
+
+            s->sxx[idx[k]] -= add;
+            s->szz[idx[k]] -= add;
+        }
+    }
+}
+
+/* a force: v <- v + dt b J Fbar, Fbar the mean of wavelet samples n,
+ * n + 1, on the grid of the force's component */
 static void inject(const elastic2d_plan *p, state *s, int n)
 {
     const wave_stencil *st  = &p->src;
@@ -377,6 +402,7 @@ static void inject(const elastic2d_plan *p, state *s, int n)
     const wave_real    *bdt = p->source == ELASTIC2D_FX ? p->bxdt : p->bzdt;
     int                 i, k;
 
+    if (p->source == ELASTIC2D_EXPLOSION) return;
     for (i = 0; i < st->npt; i++) {
         const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
         const float    amp = 0.5f * (w[n] + w[n + 1]) * p->area_inv;
@@ -430,6 +456,7 @@ int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
         if (n == p->nt - 1) break;
         step_s(p, &s);
         layer_s(p, &s);
+        inject_s(p, &s, n);
         surface(p, &s);
         step_v(p, &s);
         layer_v(p, &s);

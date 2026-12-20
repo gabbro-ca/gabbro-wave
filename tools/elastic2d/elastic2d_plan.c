@@ -274,14 +274,35 @@ int elastic2d_plan_make(elastic2d_plan *p, const elastic2d_job *j,
     profiles(p, p->nx, p->npml, dx, j->pmlr, j->fpeak, p->xbn, p->xan, p->xbh, p->xah);
     profiles(p, p->nz, p->ptop, dz, j->pmlr, j->fpeak, p->zbn, p->zan, p->zbh, p->zah);
 
-    /* the force on the grid of its component, the receivers on both.
-     * vx holds nx - 1 columns of half points and vz nz - 1 rows */
+    /* the force on the grid of its component, an explosion on the
+     * nodes, the receivers on both velocity grids. vx holds nx - 1
+     * columns of half points and vz nz - 1 rows */
     npt = j->nsrc > j->nrec ? j->nsrc : j->nrec;
     xi1 = malloc((size_t)npt * sizeof *xi1);
     xi2 = malloc((size_t)npt * sizeof *xi2);
     if (xi1 == NULL || xi2 == NULL) { snprintf(msg, msgn, "out of memory"); goto out; }
     to_grid(p, g, j->sxz, j->nsrc, xi1, xi2);
-    if (j->source == ELASTIC2D_FX)
+    if (j->source == ELASTIC2D_EXPLOSION) {
+        /* under a free surface the explosion is spread onto the
+         * nodes below row 0, whose szz the surface holds at zero:
+         * the table is made on the grid that starts one row down
+         * and moved back by that row (spec sect. 5) */
+        const int top = j->free ? 1 : 0;
+
+        for (i = 0; top && i < (size_t)j->nsrc; i++) {
+            if (xi1[i] < 1.0 - 1e-6) {
+                snprintf(msg, msgn, "source %d, an explosion at z=%g, is above "
+                         "the first row of the grid under the free surface, "
+                         "z=%g; put it there or deeper, or use a force",
+                         (int)i + 1, j->sxz[2 * i + 1], g->o1 + g->d1);
+                goto out;
+            }
+        }
+        rc = wave_stencil_make(&p->src, j->nsrc, xi1, xi2, (double)top, 0.0, p->nz,
+                               p->nz - top, p->nx, hw, 2 * hw);
+        for (i = 0; rc == 0 && i < (size_t)p->src.npt * (size_t)p->src.per; i++)
+            p->src.idx[i] += top;
+    } else if (j->source == ELASTIC2D_FX)
         rc = wave_stencil_make(&p->src, j->nsrc, xi1, xi2, 0.0, 0.5, p->nz, p->nz,
                                p->nx - 1, hw, 2 * hw);
     else

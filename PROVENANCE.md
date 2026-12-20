@@ -129,7 +129,12 @@ The log starts 2026-11-09, the day the repository was scaffolded
              media, Cambridge University Press, and Bouchon and Aki
              (1977), BSSA 67:259-277, doi:10.1785/BSSA0670020259 (the
              layered response and the discrete wavenumber sum, for the
-             reference of E2). docs/specs/acoustic2d-v1.md and
+             reference of E2); Garvin (1956), Proc. R. Soc. Lond. A
+             234:528-541, doi:10.1098/rspa.1956.0055 (the buried
+             line source, for the reference of E8), and Aki and
+             Richards (2002), Quantitative seismology, 2nd edition,
+             University Science Books (the body force of a moment
+             tensor). docs/specs/acoustic2d-v1.md and
              tools/acoustic2d/, this repository's own, as the layout.
 - consulted: 2026-12-19
 - by:        aaronjgirard
@@ -147,6 +152,15 @@ The log starts 2026-11-09, the day the repository was scaffolded
              surface row, and the stability limit, which the spec
              says is not proved a bound. the two references agree
              with each other to 0.2 percent on a half-space (E3).
+             added 2026-12-20 with the explosive source, the papers
+             again not opened and Garvin's citation checked at
+             doi.org: the explosion taken from the two normal
+             stresses at the wavelet's own sample, its table kept
+             off the surface row, and Garvin's surface response
+             written by reciprocity as the dilatation at depth
+             under a surface force (one Cagniard integral), which
+             agrees with the discrete wavenumber sum to 0.05
+             percent (E8).
              nothing under ~/CWP_CTEAM or any Madagascar tree was
              opened, and no source of Deepwave, SPECFEM or Devito was
              read.
@@ -162,4 +176,4 @@ prints. The core's `scripts/check_citations.py --root .` holds header,
 tool.toml and this list to each other in ci.
 
 - `tools/acoustic2d/`: its header reads `Provenance: original work` and `Algorithm: staggered velocity-pressure differences after Virieux (1984), Geophysics 49:1933-1942, and Levander (1988), Geophysics 53:1425-1436; the layer of Roden and Gedney (2000), Microw. Opt. Technol. Lett. 27:334-339, and Komatitsch and Martin (2007), Geophysics 72:SM155-SM167; docs/specs/acoustic2d-v1.md.`; its tool.toml cites Virieux (1984); Virieux (1986); Levander (1988); Fornberg (1988); Roden and Gedney (2000); Komatitsch and Martin (2007); Collino and Tsogka (2001); Moczo et al. (2002); Walden (1999).
-- `tools/elastic2d/`: its header reads `Provenance: original work` and `Algorithm: staggered velocity-stress differences after Virieux (1986), Geophysics 51:889-901, and Levander (1988), Geophysics 53:1425-1436; the free surface by stress imaging after Levander (1988), Graves (1996), BSSA 86:1091-1106, and Robertsson (1996), Geophysics 61:1921-1934; the layer of Roden and Gedney (2000), Microw. Opt. Technol. Lett. 27:334-339, and Komatitsch and Martin (2007), Geophysics 72:SM155-SM167; docs/specs/elastic2d-v1.md.`; its tool.toml cites Virieux (1986); Levander (1988); Graves (1996); Robertsson (1996); Roden and Gedney (2000); Komatitsch and Martin (2007); Moczo et al. (2002); Kristek et al. (2002).
+- `tools/elastic2d/`: its header reads `Provenance: original work` and `Algorithm: staggered velocity-stress differences after Virieux (1986), Geophysics 51:889-901, and Levander (1988), Geophysics 53:1425-1436; the free surface by stress imaging after Levander (1988), Graves (1996), BSSA 86:1091-1106, and Robertsson (1996), Geophysics 61:1921-1934; the layer of Roden and Gedney (2000), Microw. Opt. Technol. Lett. 27:334-339, and Komatitsch and Martin (2007), Geophysics 72:SM155-SM167; docs/specs/elastic2d-v1.md.`; its tool.toml cites Virieux (1986); Levander (1988); Graves (1996); Robertsson (1996); Roden and Gedney (2000); Komatitsch and Martin (2007); Moczo et al. (2002); Garvin (1956); Kristek et al. (2002).
