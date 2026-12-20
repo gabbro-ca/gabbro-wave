@@ -261,9 +261,12 @@ agreement:
 
 ## the core's own tools, built in the core checkout and linked here so
 ## the examples and the tests (which pipe through spike and wavelet)
-## find one PATH.
+## find one PATH. the core builds them where the link loop below
+## reads them, as its cpu build, whatever BUILD= and GB_WITH_CUDA=
+## this make was given: make agreement gives both, and a sub-make
+## inherits what the command line set.
 core-tools:
-	@$(MAKE) -C $(CORE) tools
+	@$(MAKE) -C $(CORE) BUILD=build-make GB_WITH_CUDA= tools
 	@mkdir -p $(BUILD)
 	@for t in $(CORE)/build-make/$(CLI_PREFIX)*; do \
 	    ln -sf $$(cd $$(dirname $$t) && pwd)/$$(basename $$t) \
