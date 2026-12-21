@@ -428,6 +428,26 @@ __global__ void el_sample_kernel(const float *__restrict__ f,
     else out[(long long)i * nto + io] = (float)(pass == 2 ? 0.5 * (prev[i] + v) : v);
 }
 
+/* one pass of a snapshot (spec sect. 7), as wave_snap_take does it on
+ * the cpu: the model's points of f, or of p from f and f2, packed into
+ * buf; pass 0 the value, pass 1 kept in prev, pass 2 the mean */
+__global__ void el_snap_kernel(const float *__restrict__ f, const float *__restrict__ f2,
+                               float *__restrict__ buf, double *__restrict__ prev,
+                               int n1, int n2, int k1, int k2, int hw, long long sz,
+                               int pass)
+{
+    int       t = blockIdx.x * blockDim.x + threadIdx.x;
+    long long a;
+    double    v;
+
+    if (t >= n1 * n2) return;
+    a = ((long long)k2 + t / n1 + hw) * sz + k1 + t % n1 + hw;
+    v = 0.0 + (double)f[a];
+    if (f2 != NULL) v = -0.5 * (v + (0.0 + (double)f2[a]));
+    if (pass == 1) prev[t] = v;
+    else buf[t] = (float)(pass == 2 ? 0.5 * (prev[t] + v) : v);
+}
+
 /* a card counts only when this build holds an image of every kernel
  * for it, as acoustic2d's probe has it */
 extern "C" int elastic2d_cuda_probe(const char **reason)
@@ -442,7 +462,8 @@ extern "C" int elastic2d_cuda_probe(const char **reason)
                                 (const void *)el_layer_vx_kernel,
                                 (const void *)el_layer_vz_kernel,
                                 (const void *)el_inject_v_kernel,
-                                (const void *)el_sample_kernel };
+                                (const void *)el_sample_kernel,
+                                (const void *)el_snap_kernel };
     cudaFuncAttributes at_;
     cudaDeviceProp     dp;
     cudaError_t        err;
@@ -501,7 +522,11 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
     float          *d_tw[ELASTIC2D_NCOMP_MAX] = { NULL, NULL, NULL, NULL, NULL, NULL };
     long long      *d_tidx[ELASTIC2D_NCOMP_MAX] = { NULL, NULL, NULL, NULL, NULL, NULL };
     const float    *d_f1[ELASTIC2D_NCOMP_MAX], *d_f2[ELASTIC2D_NCOMP_MAX];
-    double         *d_prev = NULL;
+    double         *d_prev = NULL, *d_sprev = NULL;
+    float          *d_sbuf = NULL;
+    const float    *d_sf1 = NULL, *d_sf2 = NULL;
+    wave_snap      *sn = p->snap;
+    const size_t    nsnap = sn != NULL ? (size_t)sn->n1 * (size_t)sn->n2 : 0;
     long long      *d_node = NULL;
     int            *d_ptr = NULL, *d_esrc = NULL;
     int64_t        *node = NULL;
@@ -538,7 +563,8 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
      * of it: ten fields, the layer, the tables, the wavelet, the gather */
     need = nfld * 4 * 10 + (nxl + nzl) * 4 * 4 + ((size_t)p->nx + (size_t)p->nz) * 4 * 4 +
            (size_t)p->nx * 4 + nwav * 4 + nout * 4 + nrec * 12 * (size_t)p->ncomp +
-           (size_t)p->ncomp * (size_t)p->nrec * 8 + (size_t)ne * 20 + 64;
+           (size_t)p->ncomp * (size_t)p->nrec * 8 + (size_t)ne * 20 + 64 +
+           nsnap * (sn != NULL && sn->mean ? 12 : 4);
     CK(cudaMemGetInfo(&free_b, &total_b));
     if (need > free_b) {
         snprintf(msg, msgn, "the run needs %.3g GB on the card and %.3g GB "
@@ -590,6 +616,15 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
         d_f2[c] = k == ELASTIC2D_P ? d_szz : NULL;
     }
     if (p->anys) ALLOC(d_prev, (size_t)p->ncomp * (size_t)p->nrec, double);
+    if (sn != NULL) {
+        const int k = sn->comp;
+
+        ALLOC(d_sbuf, nsnap, float);
+        if (sn->mean) ALLOC(d_sprev, nsnap, double);
+        d_sf1 = k == ELASTIC2D_VX ? d_vx : k == ELASTIC2D_VZ ? d_vz :
+                k == ELASTIC2D_SZZ ? d_szz : k == ELASTIC2D_SXZ ? d_sxz : d_sxx;
+        d_sf2 = sn->two ? d_szz : NULL;
+    }
     PUSH(d_node, node, (size_t)nnode,     int64_t);
     PUSH(d_ptr,  ptr,  (size_t)nnode + 1, int);
     PUSH(d_esrc, esrc, (size_t)ne,        int);
@@ -598,7 +633,22 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
     wavefd_progress("elastic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
         const int keep = n % p->jt == 0, io = n / p->jt;
+        const int snap = sn != NULL && n % sn->jsnap == 0;
 
+        /* a snapshot of a velocity at t_n, or of a stress's level before t_n */
+        if (snap) {
+            el_snap_kernel<<<blocks((long long)nsnap), THREADS>>>(
+                d_sf1, d_sf2, d_sbuf, d_sprev, sn->n1, sn->n2, sn->k1, sn->k2, p->hw,
+                g.sz, sn->mean ? 1 : 0);
+            if (!sn->mean) {
+                CK(cudaMemcpy(sn->buf, d_sbuf, nsnap * sizeof(float), cudaMemcpyDeviceToHost));
+                if (sn->put(sn->ctx, sn->buf, nsnap) != 0) {
+                    snprintf(msg, msgn, "writing the snapshots failed");
+                    rc = -1;
+                    goto done;
+                }
+            }
+        }
         /* the velocities at t_n; a stress's level before t_n */
         for (c = 0; keep && c < p->ncomp; c++) {
             const int vel = p->comp[c] == ELASTIC2D_VX || p->comp[c] == ELASTIC2D_VZ;
@@ -608,7 +658,7 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
                 vel ? NULL : d_prev + (size_t)c * (size_t)p->nrec, p->nrec, per,
                 p->nto, io, vel ? 0 : 1);
         }
-        if (n == p->nt - 1 && !p->anys) break;
+        if (n == p->nt - 1 && !p->anys && !(sn != NULL && sn->mean)) break;
         el_step_s_kernel<<<blocks(ngrd), THREADS>>>(
             d_vx, d_vz, d_sxx, d_szz, d_sxz, d_pdt, d_ldt, d_mdt, d_fs, g);
         if (nlx > 0) {
@@ -631,6 +681,17 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
             el_sample_kernel<<<blocks(p->nrec), THREADS>>>(
                 d_f1[c], d_f2[c], d_tidx[c], d_tw[c], d_out + (size_t)c * one,
                 d_prev + (size_t)c * (size_t)p->nrec, p->nrec, per, p->nto, io, 2);
+        }
+        if (snap && sn->mean) {
+            el_snap_kernel<<<blocks((long long)nsnap), THREADS>>>(
+                d_sf1, d_sf2, d_sbuf, d_sprev, sn->n1, sn->n2, sn->k1, sn->k2, p->hw,
+                g.sz, 2);
+            CK(cudaMemcpy(sn->buf, d_sbuf, nsnap * sizeof(float), cudaMemcpyDeviceToHost));
+            if (sn->put(sn->ctx, sn->buf, nsnap) != 0) {
+                snprintf(msg, msgn, "writing the snapshots failed");
+                rc = -1;
+                goto done;
+            }
         }
         if (n == p->nt - 1) break;
         el_step_v_kernel<<<blocks(ngrd), THREADS>>>(
@@ -669,6 +730,7 @@ done:
     cudaFree(d_xbn);  cudaFree(d_xan);  cudaFree(d_xbh);  cudaFree(d_xah);
     cudaFree(d_zbn);  cudaFree(d_zan);  cudaFree(d_zbh);  cudaFree(d_zah);
     cudaFree(d_wav);  cudaFree(d_out);  cudaFree(d_prev);
+    cudaFree(d_sbuf); cudaFree(d_sprev);
     for (c = 0; c < ELASTIC2D_NCOMP_MAX; c++) { cudaFree(d_tidx[c]); cudaFree(d_tw[c]); }
     cudaFree(d_node); cudaFree(d_ptr);  cudaFree(d_esrc); cudaFree(d_ew);
     free(node);

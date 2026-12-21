@@ -50,6 +50,8 @@ typedef struct {
     int           source;   /* ELASTIC2D_FZ, _FX or _EXPLOSION */
     int           ncomp;    /* the components written, in comp='s order */
     int           comp[ELASTIC2D_NCOMP_MAX];
+    int           snap;     /* snapout= was given */
+    int           snapcomp; /* its component */
     int           nt;       /* steps: the wavelet's samples */
     double        dt;       /* [s] the wavelet's step */
     int           jt;       /* every jt-th sample is written */
@@ -77,6 +79,7 @@ typedef struct {
     int          comp[ELASTIC2D_NCOMP_MAX];
     int          anys;          /* a component is p or a stress */
     int          nrec;          /* receivers, the same for every component */
+    wave_snap   *snap;          /* the snapshots, borrowed, or NULL (spec sect. 7) */
     int          nt, jt, nto;
     int          nwtr;
     double       dt;
@@ -125,6 +128,14 @@ int elastic2d_layer_iz(const elastic2d_plan *p, int c);
  * nto the output's samples, and cuda that the fields and the layer's
  * memory variables are the card's, not the host's */
 int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto, int cuda);
+
+/* the snapshot of component comp of job j (spec sect. 7): its points,
+ * its first point in the padded field, whether it is a mean of two
+ * half levels and whether it is p; the buffers and put are the
+ * caller's. o1 and o2 receive the offsets of its first point from the
+ * model's origin, in cells */
+void elastic2d_snap_shape(const elastic2d_job *j, int comp, wave_snap *s,
+                          double *o1, double *o2);
 
 /* build the plan. 0 on success, else msg says why */
 int  elastic2d_plan_make(elastic2d_plan *p, const elastic2d_job *j,

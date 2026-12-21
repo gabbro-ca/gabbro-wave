@@ -231,11 +231,11 @@ core-pin:
 	         "$$sha ($$tag)" >&2; exit 1; fi; \
 	echo "core-pin: $(CORE) is at $$sha, the commit $$tag names"
 
-## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W11,
+## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W12,
 ## against references computed in numpy inside the test; W9, the
 ## cpu/gpu agreement gate, runs when the build carries the cuda
 ## backend and a card is visible, and says out loud when it skips.
-## then the gates of docs/specs/elastic2d-v1.md sect. 8, E1 to E10, of
+## then the gates of docs/specs/elastic2d-v1.md sect. 8, E1 to E11, of
 ## which E9 is that tool's agreement gate, skipped as W9 is. a CORE off
 ## the pin is warned about first, not refused: the gates may run
 ## against an integration checkout, but never silently. the tests

@@ -19,7 +19,7 @@ name    = "acoustic2d"
 summary = "2-D acoustic finite-difference modelling of a gather from a wavelet, a velocity model and coordinates."
 
 usage = [
-    "{gb}acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=volume] [comp=p] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
+    "{gb}acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=volume] [comp=p] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [snapout=snap.rsf] [snapcomp=p] [jsnap=...] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "{gb}wavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | {gb}acoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf",
 ]
 
@@ -217,6 +217,25 @@ name = "comp"
 type = "string"
 default = "p"
 doc  = "what the receivers record: p, vx, vz, or a comma list of them, each at most once, written on axis 3 in that order"
+
+[[param]]
+name = "snapout"
+type = "string"
+file = "out"
+doc  = "where to write wavefield snapshots: one component, snapcomp=, on the model's points of its grid (axes 1 and 2) every jsnap=-th step (axis 3), each sample what a receiver there records"
+
+[[param]]
+name = "snapcomp"
+type = "enum"
+choices = ["p", "vx", "vz"]
+default = "p"
+doc  = "the component snapout= holds: p at the nodes, vx half a cell along x, vz half a cell along z"
+
+[[param]]
+name = "jsnap"
+type = "int"
+default = "jt="
+doc  = "take a snapshot every jsnap-th step"
 
 [[param]]
 name = "order"

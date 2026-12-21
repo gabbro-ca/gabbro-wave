@@ -22,7 +22,7 @@ name    = "elastic2d"
 summary = "2-D elastic finite-difference modelling of a gather of particle velocity under a free surface."
 
 usage = [
-    "{gb}elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
+    "{gb}elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [snapout=snap.rsf] [snapcomp=vz] [jsnap=...] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "{gb}wavelet n1=2001 d1=0.0005 freq=10 t0=0.15 | {gb}elastic2d vp=vp.rsf vs=vs.rsf den=den.rsf srcs=srcs.rsf recs=recs.rsf comp=both > gather.rsf",
 ]
 
@@ -250,6 +250,25 @@ name = "free"
 type = "bool"
 default = "y"
 doc  = "the top of the model is a free surface; n puts the absorbing layer there too"
+
+[[param]]
+name = "snapout"
+type = "string"
+file = "out"
+doc  = "where to write wavefield snapshots: one component, snapcomp=, on the model's points of its grid (axes 1 and 2) every jsnap=-th step (axis 3), each sample what a receiver there records"
+
+[[param]]
+name = "snapcomp"
+type = "enum"
+choices = ["vz", "vx", "p", "sxx", "szz", "sxz"]
+default = "vz"
+doc  = "the component snapout= holds, on its own grid; under a free surface p, sxx and szz start on the first row under it"
+
+[[param]]
+name = "jsnap"
+type = "int"
+default = "jt="
+doc  = "take a snapshot every jsnap-th step"
 
 [[param]]
 name = "order"

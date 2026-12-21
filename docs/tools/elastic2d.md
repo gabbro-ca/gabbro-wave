@@ -6,7 +6,7 @@
 2-D elastic finite-difference modelling of a gather of particle velocity under a free surface.
 
 ```sh
-gbelastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf
+gbelastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [snapout=snap.rsf] [snapcomp=vz] [jsnap=...] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf
 gbwavelet n1=2001 d1=0.0005 freq=10 t0=0.15 | gbelastic2d vp=vp.rsf vs=vs.rsf den=den.rsf srcs=srcs.rsf recs=recs.rsf comp=both > gather.rsf
 ```
 
@@ -108,6 +108,9 @@ redirected.
 | `source=` | enum | fz | the source: a force along z, down (fz), a force along x (fx), or an explosion, the wavelet then its moment rate |
 | `comp=` | string | vz | what the receivers record: vx, vz, p, sxx, szz, sxz, or a comma list of them, each at most once, on axis 3 in that order; both is vx,vz |
 | `free=` | bool | y | the top of the model is a free surface; n puts the absorbing layer there too |
+| `snapout=` | string, file out | `-` | where to write wavefield snapshots: one component, snapcomp=, on the model's points of its grid (axes 1 and 2) every jsnap=-th step (axis 3), each sample what a receiver there records |
+| `snapcomp=` | enum | vz | the component snapout= holds, on its own grid; under a free surface p, sxx and szz start on the first row under it |
+| `jsnap=` | int | jt= | take a snapshot every jsnap-th step |
 | `order=` | int | 4 | the order of the spatial differences, even, from 2 to 16 |
 | `npml=` | int | 20 | cells of absorbing layer added outside the model on each side but a free surface; 0 leaves reflecting edges |
 | `pmlr=` | float | 1e-6 | the layer's theoretical reflection coefficient at normal incidence, between 0 and 1 |

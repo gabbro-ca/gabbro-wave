@@ -80,6 +80,15 @@ static int parse_comp(const char *list, const char *typed, elastic2d_job *j,
     return 0;
 }
 
+/* a snapshot written as it is taken (spec sect. 7) */
+static int snap_put(void *ctx, const float *buf, size_t n)
+{
+    gb_error e;
+
+    gb_error_clear(&e);
+    return gb_write_floats((gb_file *)ctx, buf, n, &e) < 0 ? -1 : 0;
+}
+
 static int fail_msg(const char *msg)
 {
     fprintf(stderr, PROG ": %s\n", msg);
@@ -116,7 +125,10 @@ int gb_tool_elastic2d(int argc, char **argv)
 {
     gb_args         a;
     gb_error        e;
-    gb_file        *in = NULL, *out = NULL, *fp = NULL, *fs = NULL, *fd = NULL;
+    gb_file        *in = NULL, *out = NULL, *fp = NULL, *fs = NULL, *fd = NULL, *sf = NULL;
+    wave_snap       sn;
+    const char     *snapath, *snapcomp;
+    double          so1 = 0.0, so2 = 0.0;
     elastic2d_job   j;
     elastic2d_plan  p;
     wave_grid       gs, gd;
@@ -168,6 +180,8 @@ int gb_tool_elastic2d(int argc, char **argv)
     rpath   = gbcli_str  (&a, "recs",   NULL);
     src     = gbcli_str  (&a, "source", "fz");
     comp    = gbcli_str  (&a, "comp",   "vz");
+    snapath = gbcli_str  (&a, "snapout", NULL);
+    snapcomp = gbcli_str (&a, "snapcomp", "vz");
     j.free  = gbcli_bool (&a, "free",   1);
     j.order = gbcli_int  (&a, "order",  4);
     j.npml  = gbcli_int  (&a, "npml",   20);
@@ -226,6 +240,20 @@ int gb_tool_elastic2d(int argc, char **argv)
     }
     if (j.jt < 1) {
         fprintf(stderr, PROG ": jt=%d must be at least 1\n", j.jt);
+        rc = 1;
+        goto done;
+    }
+    /* the snapshots (spec sect. 7): one component every jsnap-th step */
+    memset(&sn, 0, sizeof sn);
+    j.snap     = snapath != NULL;
+    j.snapcomp = strcmp(snapcomp, "vx")  == 0 ? ELASTIC2D_VX  :
+                 strcmp(snapcomp, "p")   == 0 ? ELASTIC2D_P   :
+                 strcmp(snapcomp, "sxx") == 0 ? ELASTIC2D_SXX :
+                 strcmp(snapcomp, "szz") == 0 ? ELASTIC2D_SZZ :
+                 strcmp(snapcomp, "sxz") == 0 ? ELASTIC2D_SXZ : ELASTIC2D_VZ;
+    sn.jsnap   = gbcli_int(&a, "jsnap", j.jt);
+    if (sn.jsnap < 1) {
+        fprintf(stderr, PROG ": jsnap=%d must be at least 1\n", sn.jsnap);
         rc = 1;
         goto done;
     }
@@ -383,6 +411,15 @@ int gb_tool_elastic2d(int argc, char **argv)
                 p.nz, p.nx, j.order, j.dt, p.dtmax, fpeak, fmax, p.smin, p.pmax,
                 j.free ? "a free surface on top" : "the layer on every side");
     }
+    if (j.snap) {
+        elastic2d_snap_shape(&j, j.snapcomp, &sn, &so1, &so2);
+        if (a.verbose)
+            fprintf(stderr, PROG ": snapout= takes %d snapshots of %s, %d by %d "
+                    "points, %.3g GB on disk and %.3g GB in memory\n",
+                    (j.nt - 1) / sn.jsnap + 1, snapcomp, sn.n1, sn.n2,
+                    4.0 * sn.n1 * sn.n2 * ((j.nt - 1) / sn.jsnap + 1) / 1073741824.0,
+                    (sn.mean ? 12.0 : 4.0) * sn.n1 * sn.n2 / 1073741824.0);
+    }
     /* stability: refused, with the limit (spec sect. 7) */
     if (j.dt > p.dtmax) {
         fprintf(stderr, PROG ": the wavelet's d1=%.6g s is past the stability "
@@ -443,6 +480,37 @@ int gb_tool_elastic2d(int argc, char **argv)
         goto done;
     }
 
+    /* the snapshots' file, described before the run writes into it */
+    if (j.snap) {
+        gb_axis az = gb_axis_get(fp, 1), axx = gb_axis_get(fp, 2), at = gb_axis_get(in, 1);
+
+        az.n  = sn.n1;
+        az.o  = j.grid.o1 + so1 * j.grid.d1;
+        axx.n = sn.n2;
+        axx.o = j.grid.o2 + so2 * j.grid.d2;
+        at.n  = (j.nt - 1) / sn.jsnap + 1;
+        at.d  = j.dt * (double)sn.jsnap;
+        sn.buf  = malloc((size_t)sn.n1 * (size_t)sn.n2 * sizeof *sn.buf);
+        sn.prev = sn.mean ? malloc((size_t)sn.n1 * (size_t)sn.n2 * sizeof *sn.prev) : NULL;
+        if (sn.buf == NULL || (sn.mean && sn.prev == NULL)) {
+            rc = fail_msg("out of memory");
+            goto done;
+        }
+        sf = gb_open_write(snapath, &e);
+        if (sf == NULL ||
+            gbcli_stamp(sf, gb_tool_find(PROG), &a, 1, &e) != 0 ||
+            gb_axis_set(sf, 1, az, &e) != 0 || gb_axis_set(sf, 2, axx, &e) != 0 ||
+            gb_axis_set(sf, 3, at, &e) != 0 ||
+            gb_format_set(sf, GB_NATIVE_FLOAT, &e) != 0 ||
+            gb_put_string(sf, "elastic2d_snapcomp", snapcomp, &e) != 0) {
+            rc = gbcli_fail(PROG, &e);
+            goto done;
+        }
+        sn.put = snap_put;
+        sn.ctx = sf;
+        p.snap = &sn;
+    }
+
 #ifdef GB_WITH_CUDA
     i = cuda ? elastic2d_cuda_run(&p, gather, msg, sizeof msg)
              : elastic2d_cpu_run (&p, gather, msg, sizeof msg);
@@ -471,6 +539,12 @@ done:
     if (fp != NULL) gb_close(fp, &e);
     if (fs != NULL) gb_close(fs, &e);
     if (fd != NULL) gb_close(fd, &e);
+    free(sn.buf);
+    free(sn.prev);
+    if (sf != NULL) {
+        if (rc != 0) gb_discard(sf);
+        if (gb_close(sf, &e) != 0 && rc == 0) rc = gbcli_fail(PROG, &e);
+    }
     if (out != NULL) {
         if (rc != 0) gb_discard(out);
         if (gb_close(out, &e) != 0 && rc == 0) rc = gbcli_fail(PROG, &e);

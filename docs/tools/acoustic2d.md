@@ -6,7 +6,7 @@
 2-D acoustic finite-difference modelling of a gather from a wavelet, a velocity model and coordinates.
 
 ```sh
-gbacoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=volume] [comp=p] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf
+gbacoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=volume] [comp=p] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [snapout=snap.rsf] [snapcomp=p] [jsnap=...] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf
 gbwavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | gbacoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf
 ```
 
@@ -107,6 +107,9 @@ limit, and the wavelet's two frequencies.
 | `recs=` | string, file in | none | the receiver coordinates, a table of x then z in metres; must be given |
 | `source=` | enum | volume | what each source is: volume, a volume injection rate q(t) in m^2/s; fx or fz, a line force F(t) in N/m along x or z (down) |
 | `comp=` | string | p | what the receivers record: p, vx, vz, or a comma list of them, each at most once, written on axis 3 in that order |
+| `snapout=` | string, file out | `-` | where to write wavefield snapshots: one component, snapcomp=, on the model's points of its grid (axes 1 and 2) every jsnap=-th step (axis 3), each sample what a receiver there records |
+| `snapcomp=` | enum | p | the component snapout= holds: p at the nodes, vx half a cell along x, vz half a cell along z |
+| `jsnap=` | int | jt= | take a snapshot every jsnap-th step |
 | `order=` | int | 4 | the order of the spatial differences, even, from 2 to 16 |
 | `npml=` | int | 20 | cells of absorbing layer added outside the model on each side; 0 leaves reflecting edges |
 | `pmlr=` | float | 1e-6 | the layer's theoretical reflection coefficient at normal incidence, between 0 and 1 |

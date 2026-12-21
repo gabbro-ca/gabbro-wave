@@ -301,6 +301,25 @@ __global__ void sample_kernel(const float *__restrict__ f,
     else out[(long long)i * nto + io] = (float)(pass == 2 ? 0.5 * (prev[i] + sum) : sum);
 }
 
+/* one pass of a snapshot (spec sect. 7), as wave_snap_take does it on
+ * the cpu: the model's points of the field packed into buf, pass 0
+ * the value, pass 1 kept in prev, pass 2 the mean of prev and it */
+__global__ void snap_kernel(const float *__restrict__ f, float *__restrict__ buf,
+                            double *__restrict__ prev, int n1, int n2, int k1, int k2,
+                            shape g, int pass)
+{
+    int       t = blockIdx.x * blockDim.x + threadIdx.x;
+    int       i1, i2;
+    double    v;
+
+    if (t >= n1 * n2) return;
+    i2 = t / n1;
+    i1 = t % n1;
+    v  = 0.0 + (double)f[at(g, k2 + i2, k1 + i1)];
+    if (pass == 1) prev[t] = v;
+    else buf[t] = (float)(pass == 2 ? 0.5 * (prev[t] + v) : v);
+}
+
 /* a card counts only when this build holds an image of every kernel
  * for it (the passive sibling's arraybeam is the pattern): a card of
  * an architecture left out of CUDA_ARCH is named as such, not run */
@@ -316,7 +335,8 @@ extern "C" int acoustic2d_cuda_probe(const char **reason)
                                 (const void *)images_p_kernel,
                                 (const void *)images_v_kernel,
                                 (const void *)inject_kernel,
-                                (const void *)sample_kernel };
+                                (const void *)sample_kernel,
+                                (const void *)snap_kernel };
     cudaFuncAttributes at_;
     cudaDeviceProp     dp;
     cudaError_t        err;
@@ -375,7 +395,11 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     float          *d_tw[ACOUSTIC2D_NCOMP_MAX] = { NULL, NULL, NULL };
     long long      *d_tidx[ACOUSTIC2D_NCOMP_MAX] = { NULL, NULL, NULL };
     const float    *d_fld[ACOUSTIC2D_NCOMP_MAX] = { NULL, NULL, NULL };
-    double         *d_prev = NULL;
+    double         *d_prev = NULL, *d_sprev = NULL;
+    float          *d_sbuf = NULL;
+    const float    *d_sfld = NULL;
+    wave_snap      *sn = p->snap;
+    size_t          nsnap = sn != NULL ? (size_t)sn->n1 * (size_t)sn->n2 : 0;
     long long      *d_node = NULL;
     int            *d_ptr = NULL, *d_esrc = NULL;
     int64_t        *node = NULL;
@@ -407,7 +431,8 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
      * of it: six fields, the layer, the tables, the wavelet, the gather */
     need = nfld * 4 * 6 + (nxl + nzl) * 4 * 2 + ((size_t)p->nx + (size_t)p->nz) * 4 * 4 +
            nwav * 4 + nout * 4 + ntab * 12 * (size_t)p->ncomp + (size_t)ne * 20 + 64 +
-           (size_t)p->ncomp * (size_t)p->nrec * 8 + (size_t)WAVEFD_HW_MAX * 4 * 2;
+           (size_t)p->ncomp * (size_t)p->nrec * 8 + (size_t)WAVEFD_HW_MAX * 4 * 2 +
+           nsnap * (sn != NULL && sn->mean ? 12 : 4);
     CK(cudaMemGetInfo(&free_b, &total_b));
     if (need > free_b) {
         snprintf(msg, msgn, "the run needs %.3g GB on the card and %.3g GB "
@@ -451,6 +476,11 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
                    p->comp[c] == ACOUSTIC2D_VZ ? d_vz : d_p;
     }
     if (p->anyv) ALLOC(d_prev, (size_t)p->ncomp * (size_t)p->nrec, double);
+    if (sn != NULL) {
+        ALLOC(d_sbuf, nsnap, float);
+        if (sn->mean) ALLOC(d_sprev, nsnap, double);
+        d_sfld = sn->comp == ACOUSTIC2D_VX ? d_vx : sn->comp == ACOUSTIC2D_VZ ? d_vz : d_p;
+    }
     PUSH(d_node, node, (size_t)nnode,     int64_t);
     PUSH(d_ptr,  ptr,  (size_t)nnode + 1, int);
     PUSH(d_esrc, esrc, (size_t)ne,        int);
@@ -466,7 +496,21 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     wavefd_progress("acoustic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
         const int keep = n % p->jt == 0, io = n / p->jt;
+        const int snap = sn != NULL && n % sn->jsnap == 0;
 
+        /* a snapshot of p at t_n, or of a velocity's level before t_n */
+        if (snap) {
+            snap_kernel<<<blocks((long long)nsnap), THREADS>>>(
+                d_sfld, d_sbuf, d_sprev, sn->n1, sn->n2, sn->k1, sn->k2, g, sn->mean ? 1 : 0);
+            if (!sn->mean) {
+                CK(cudaMemcpy(sn->buf, d_sbuf, nsnap * sizeof(float), cudaMemcpyDeviceToHost));
+                if (sn->put(sn->ctx, sn->buf, nsnap) != 0) {
+                    snprintf(msg, msgn, "writing the snapshots failed");
+                    rc = -1;
+                    goto done;
+                }
+            }
+        }
         /* p at t_n; a velocity's level before t_n */
         for (c = 0; keep && c < p->ncomp; c++) {
             const int vel = p->comp[c] != ACOUSTIC2D_P;
@@ -476,7 +520,7 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
                 vel ? d_prev + (size_t)c * (size_t)p->nrec : NULL, p->nrec, per,
                 p->nto, io, vel ? 1 : 0);
         }
-        if (n == p->nt - 1 && !p->anyv) break;
+        if (n == p->nt - 1 && !p->anyv && !(sn != NULL && sn->mean)) break;
         if (p->free) images_p_kernel<<<blocks(p->nx), THREADS>>>(d_p, g);
         step_v_kernel<<<blocks(ngrd), THREADS>>>(d_p, d_vx, d_vz, d_bx, d_bz, g);
         if (nlx > 0) {
@@ -496,6 +540,16 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
             sample_kernel<<<blocks(p->nrec), THREADS>>>(
                 d_fld[c], d_tidx[c], d_tw[c], d_out + (size_t)c * ncmp,
                 d_prev + (size_t)c * (size_t)p->nrec, p->nrec, per, p->nto, io, 2);
+        }
+        if (snap && sn->mean) {
+            snap_kernel<<<blocks((long long)nsnap), THREADS>>>(
+                d_sfld, d_sbuf, d_sprev, sn->n1, sn->n2, sn->k1, sn->k2, g, 2);
+            CK(cudaMemcpy(sn->buf, d_sbuf, nsnap * sizeof(float), cudaMemcpyDeviceToHost));
+            if (sn->put(sn->ctx, sn->buf, nsnap) != 0) {
+                snprintf(msg, msgn, "writing the snapshots failed");
+                rc = -1;
+                goto done;
+            }
         }
         if (n == p->nt - 1) break;
         if (p->free) images_v_kernel<<<blocks(p->nx), THREADS>>>(d_vz, g);
@@ -529,6 +583,7 @@ done:
     cudaFree(d_xbn); cudaFree(d_xan); cudaFree(d_xbh); cudaFree(d_xah);
     cudaFree(d_zbn); cudaFree(d_zan); cudaFree(d_zbh); cudaFree(d_zah);
     cudaFree(d_wav); cudaFree(d_out); cudaFree(d_prev);
+    cudaFree(d_sbuf); cudaFree(d_sprev);
     for (c = 0; c < ACOUSTIC2D_NCOMP_MAX; c++) { cudaFree(d_tidx[c]); cudaFree(d_tw[c]); }
     cudaFree(d_node); cudaFree(d_ptr); cudaFree(d_esrc); cudaFree(d_ew);
     cudaFree(d_cx);  cudaFree(d_cz);

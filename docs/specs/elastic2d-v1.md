@@ -479,6 +479,9 @@ passes.
   the snapshot's samples there, **to the bit**; the axes; the gather
   unchanged by `snapout=`; the refusals; and on the card, E9: the
   same snapshot bytes as the cpu with `flush=n`.
+  *Measured 2026-12-21 11:42 MST on the cpu (an arm64 mac, clang 21): every receiver
+  is its point's snapshots to the bit, for the six components, with
+  and without the free surface.*
 
 ## 9. The choices, and the rule that decided each
 

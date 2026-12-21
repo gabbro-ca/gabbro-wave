@@ -722,6 +722,10 @@ each when the gate first passes.
   the need, as is a `snapcomp=` the tool does not have, or a
   `jsnap=` under 1. On the card, W9: the cpu and the card write the
   same snapshot bytes with `flush=n`.
+  *Measured 2026-12-21 11:42 MST on the cpu (an arm64 mac, clang 21): every receiver
+  is its point's snapshots to the bit, for $p$, $v_x$ and $v_z$, with and
+  without the free surface; the need against `mem=` grows by one
+  snapshot and its level, $12\,n_1 n_2$ bytes for $v_z$.*
 
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 
