@@ -16,7 +16,9 @@ agreement gate E9.* *Amended 2026-12-20 10:40 MST: sect. 12, what a kernel is
 handed, measured.* *Amended 2026-12-21 11:24 MST, before its code: receivers of
 pressure and of the three stresses, in sect. 1, 2, 3, 4, 5, 7, 8
 (gate E10), 9, 10 and 12. Amended 2026-12-21 11:34 MST, before its code: wavefield
-snapshots, in sect. 7, 8 (gate E11), 9, 10 and 12.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
+snapshots, in sect. 7, 8 (gate E11), 9, 10 and 12. Amended 2026-12-21 11:43 MST,
+before its code: the double-precision build, in sect. 3 and 8 (gate
+E12).* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
 by section for everything the two tools share, and says only what
 differs.
 
@@ -138,7 +140,9 @@ $t_{n-1/2}$ to $t_{n+1/2}$: it takes
 $\Delta t\,J\,\dot M^n$ from $\sigma_{xx}$ and $\sigma_{zz}$ with the
 wavelet's own sample $n$, the middle of that step, and nothing is
 averaged.
-Precision and `flush=` are the acoustic spec's sect. 3.
+Precision, `flush=` and the double-precision build (`make
+WAVE_DOUBLE=1`, the cpu backend only, its files saying
+`elastic2d_real="double"`) are the acoustic spec's sect. 3.
 
 **The stresses at the output's times.** *Added 2026-12-21 11:24 MST.* The stresses
 are at the half levels, so sample $n$ of a stress or of $p$ is the
@@ -488,6 +492,11 @@ passes.
   the speed note in sect. 12, 100 snapshots of $v_z$ (`jsnap=20`, 400
   MB) cost the card 0.55 s (1.66 s against 1.10 s) and the cpu about
   0.3 s, and the gather is the bytes of the run without `snapout=`.*
+
+- **E12, the double build.** *Added 2026-12-21 11:43 MST, before its code.* On E1's
+  fixture (Lamb's problem, both components) and E8's whole space, the
+  double gather agrees with the single one to **$10^{-4}$** of its peak,
+  E4's gate; the header says `elastic2d_real="double"`.
 
 ## 9. The choices, and the rule that decided each
 

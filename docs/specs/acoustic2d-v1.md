@@ -20,7 +20,8 @@ code: receivers of particle velocity, `comp=`, and the force sources
 that are their counterparts, `source=`, in sect. 1, 2, 3, 4, 6, 7, 8
 (gate W11), 9, 10, 11 and 12. Amended 2026-12-21 11:34 MST, before its code: wavefield
 snapshots, `snapout=`, in sect. 7, 8 (gate W12), 9, 10, 11, 12 and
-13.* It governs the tool
+13. Amended 2026-12-21 11:43 MST, before its code: a double-precision build of the cpu
+backend, in sect. 3, 8 (gate W13), 10 and 11.* It governs the tool
 `acoustic2d`, item 1 of phase 11's order of work (the core's ADR
 0070), and its CUDA backend, item 2 (sect. 10). The engine is the one
 the core's ADR 0079 builds full-waveform inversion on, and sect. 9
@@ -196,6 +197,21 @@ velocity half step, which no pressure sample sees.
 **Precision.** The fields and the arithmetic of the time loop are
 single precision, as the files are; the setup (the coefficients, the
 layer's profiles, the weights, the limits) is computed in double.
+
+**A double-precision build.** *Added 2026-12-21 11:43 MST.* `make WAVE_DOUBLE=1` (into
+`build-double` by default) builds the cpu backend with the fields,
+the coefficient arrays, the difference weights, the layer's profiles
+and the cell area of the time loop in double, the one type
+`wave_real`; the files stay single, and so do the wavelet and the
+Lagrange weights of sources and receivers, which a gradient check
+holds fixed. It is a build option and not a parameter, so the single
+build's loop is not slowed by a branch and writes the bytes it wrote.
+It is for gradient checks by finite differences and for convergence
+measured past single precision's floor; the card's backend is single
+only, and `WAVE_DOUBLE=1` with `GB_WITH_CUDA=1` is refused by the
+Makefile. A file written by the double build says so in its header,
+`acoustic2d_real="double"`, so the bytes say which arithmetic made
+them, as `flush=` does on the history line.
 
 **Denormal numbers, `flush=`.** The numerical precursor that runs
 ahead of a wavefront decays through the numbers below the smallest
@@ -733,6 +749,18 @@ each when the gate first passes.
   0.45 s (1.19 s against 0.74 s) and the cpu about 0.3 s, and the
   gather is the bytes of the run without `snapout=`.*
 
+- **W13, the double build** (sect. 3). *Added 2026-12-21 11:43 MST, before its code.*
+  Run by `make test` beside the suite, against `build-double`.
+  - On W1's fixture the double gather agrees with the single one to
+    **$10^{-4}$** of its peak, single precision's rounding (W4's and
+    W7's gate), and with the analytic trace to W1's gate.
+  - W2's order 8, measured between successive grids of 10, 5 and 2.5
+    m in the double build, lies **within 0.3 of 8**, which single
+    precision could not show (W2's note): its differences between
+    grids reach the single floor first.
+  - The header says `acoustic2d_real="double"`, and the single build's
+    does not.
+
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 
 ## 9. The adjoint, later
@@ -948,6 +976,7 @@ measure of ADR 0070's exit is for the 3-D kernels and an A100.
 | `free=n` by default | reproducibility: every call written before `free=` existed writes the same bytes |
 | A velocity sample is the mean of the two half levels around its time | documentation: every component is on the time axis the output states, and $p$ and $v_z$ of one file sum sample by sample, which a record half a step off would silently break |
 | A force enters with its own sample $n$, unaveraged | correct computation: the velocity step is centred on $t_n$; the price is that reciprocity with a volume source carries a stated three-sample mean, which W11 holds to rounding |
+| Double precision a build option, not a parameter | fast where it matters: the single loop keeps no branch on the type; and reproducibility, since the header says which build wrote a file |
 | A snapshot sample is the receiver's sample at that point | reproducibility and documentation: one definition, which W12 holds to the bit, and the snapshot and the gather of one run can be compared without interpolation |
 | Snapshots written as they are taken, one component per file | fast where it matters: memory is one snapshot whatever $n_t$; and the components lie on different grids, so one file each keeps every axis exact |
 | `comp=` a list and `source=volume\|fx\|fz` | interoperability: the elastic tool's names for the same things (`fx`, `fz`, `vx`, `vz`, the `Component` axis, the header key), and one call for a dual-sensor record |
