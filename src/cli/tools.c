@@ -56,10 +56,10 @@ static const gb_param params_acoustic2d[] = {
     { "recs",   "string", "none",
       "the receiver coordinates, a table of x then z in metres; "
       "must be given", NULL, "in" },
-    { "source", "string", "volume",
+    { "source", "enum",   "volume",
       "what each source is: volume, a volume injection rate q(t) in "
       "m^2/s; fx or fz, a line force F(t) in N/m along x or z "
-      "(down)", NULL, NULL },
+      "(down)", "volume,fx,fz", NULL },
     { "comp",   "string", "p",
       "what the receivers record: p, vx, vz, or a comma list of "
       "them, each at most once, written on axis 3 in that order", NULL, NULL },

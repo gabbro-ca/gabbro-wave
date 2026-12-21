@@ -648,7 +648,7 @@ def test_w8(h):
         ('a run past mem=',         ok + ['mem=1e-6'],                                     'more than the'),
         ('a parameter it does not have', ok + ['nosuch=1'],                                "no option named 'nosuch'"),
         ('a device it does not know', ok + ['device=gpu'],                                 'device=gpu'),
-        ('a source it does not know', ok + ['source=dipole'],                              'source=dipole is not volume, fx or fz'),
+        ('a source it does not know', ok + ['source=dipole'],                              'source=dipole is not one of volume, fx, or fz'),
         ('a component it does not know', ok + ['comp=p,q'],                                'comp=p,q must be a comma list of p, vx and vz'),
         ('a component twice',       ok + ['comp=vz,p,vz'],                                 'comp=vz,p,vz names vz twice'),
         ('a velocity on too small a model', [wav, f'vel={h.model(np.full((41, 8), c), dx, dx)}', f'recs={h.table([(100.0, 20.0)])}', 'sx=200', 'sz=20', 'order=8', 'comp=vz'], 'fewer than order=8 plus one on an axis'),

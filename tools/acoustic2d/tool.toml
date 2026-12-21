@@ -207,7 +207,8 @@ doc  = "the receiver coordinates, a table of x then z in metres; must be given"
 
 [[param]]
 name = "source"
-type = "string"
+type = "enum"
+choices = ["volume", "fx", "fz"]
 default = "volume"
 doc  = "what each source is: volume, a volume injection rate q(t) in m^2/s; fx or fz, a line force F(t) in N/m along x or z (down)"
 

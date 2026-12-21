@@ -105,7 +105,7 @@ limit, and the wavelet's two frequencies.
 | `sx=` | float | none | x of one source in metres, with sz=, in place of srcs= |
 | `sz=` | float | none | depth of one source in metres, with sx=, in place of srcs= |
 | `recs=` | string, file in | none | the receiver coordinates, a table of x then z in metres; must be given |
-| `source=` | string | volume | what each source is: volume, a volume injection rate q(t) in m^2/s; fx or fz, a line force F(t) in N/m along x or z (down) |
+| `source=` | enum | volume | what each source is: volume, a volume injection rate q(t) in m^2/s; fx or fz, a line force F(t) in N/m along x or z (down) |
 | `comp=` | string | p | what the receivers record: p, vx, vz, or a comma list of them, each at most once, written on axis 3 in that order |
 | `order=` | int | 4 | the order of the spatial differences, even, from 2 to 16 |
 | `npml=` | int | 20 | cells of absorbing layer added outside the model on each side; 0 leaves reflecting edges |
