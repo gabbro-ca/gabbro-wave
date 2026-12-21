@@ -1,6 +1,6 @@
 # 2-D elastic velocity-stress finite differences with a free surface: spec, v1
 
-Updated 2026-12-20 10:40 MST
+Updated 2026-12-21 11:24 MST
 
 **Status: spec, written 2026-12-19 17:29 MST before any code of the
 tool**, per the spec-before-code rule (`CONTRIBUTING.md`). It governs
@@ -13,7 +13,9 @@ was made.* *Amended 2026-12-20 08:57 MST: the explosive source, in sect. 1, 2, 3
 7, 8 (gate E8), 9, 10 and 11; each change is marked where it was
 made.* *Amended 2026-12-20 09:16 MST: the CUDA backend, sect. 12, with its
 agreement gate E9.* *Amended 2026-12-20 10:40 MST: sect. 12, what a kernel is
-handed, measured.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
+handed, measured.* *Amended 2026-12-21 11:24 MST, before its code: receivers of
+pressure and of the three stresses, in sect. 1, 2, 3, 4, 5, 7, 8
+(gate E10), 9, 10 and 12.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
 by section for everything the two tools share, and says only what
 differs.
 
@@ -57,7 +59,19 @@ $-M(t)\,\nabla\delta(\mathbf{x}-\mathbf{x}_s)$ (Aki and Richards,
 from the right side of the equations of $\sigma_{xx}$ and
 $\sigma_{zz}$, and the wavelet is the moment rate $\dot M(t)$ in N/s.
 *The explosion was added 2026-12-20 08:57 MST.* The output is the particle velocity at
-the receivers, in m/s for SI inputs. The top of the model is a free
+the receivers, in m/s for SI inputs, or, with `comp=`, the stresses
+$\sigma_{xx}$, $\sigma_{zz}$, $\sigma_{xz}$ in Pa (tension positive) and
+the pressure
+
+$$
+p = -\tfrac12\big(\sigma_{xx} + \sigma_{zz}\big),
+$$
+
+the negative mean of the two normal stresses of the plane. It is the
+fluid's pressure when $\mu = 0$ (then $\sigma_{xx} = \sigma_{zz} = -p$),
+and $p = -(\lambda+\mu)\,\nabla\cdot\mathbf u$ in plane strain, so it
+is the receiver an explosion is the source of (sect. 4). *Added
+2026-12-21 11:24 MST.* The top of the model is a free
 surface, $\sigma_{zz} = \sigma_{xz} = 0$ at $z = o_1$, unless the
 call says otherwise.
 
@@ -71,12 +85,13 @@ As the acoustic tool's (its sect. 2), with these differences.
 | `vp=`, `vs=` | $\alpha$ and $\beta$ in m/s, depth on axis 1 and $x$ on axis 2, positive and finite, $\beta < \alpha$ everywhere |
 | `den=` (optional) | $\rho$ in $\mathrm{kg/m^3}$; 1 everywhere when omitted |
 | `srcs=`, or `sx=` and `sz=`; `recs=` | coordinate tables, as the acoustic tool's |
-| the output | time on axis 1, receivers on axis 2, and on axis 3 the components `comp=` asks for |
+| the output | time on axis 1, receivers on axis 2, and on axis 3 the components `comp=` asks for, in its order, when it asks for more than one |
 
 Parameters beyond the acoustic tool's `order=`, `npml=`, `pmlr=`,
 `jt=`, `flush=`, `mem=`: `source=fz` (a force, `fz` down or `fx`, or
-`explosion`), `comp=vz` (`vz`, `vx`, or `both`, which writes $v_x$
-then $v_z$ on axis 3), and `free=y` (the top is a free surface; `n`
+`explosion`), `comp=vz` (a comma list of `vx`, `vz`, `p`, `sxx`,
+`szz` and `sxz`, each at most once, written on axis 3 in that order;
+`both` is `vx,vz`, as it was before the list, *since 2026-12-21 11:24 MST*), and `free=y` (the top is a free surface; `n`
 puts the absorbing layer there too).
 
 A fluid ($\beta = 0$) is refused: fluids are `acoustic2d`'s, and a
@@ -124,6 +139,15 @@ wavelet's own sample $n$, the middle of that step, and nothing is
 averaged.
 Precision and `flush=` are the acoustic spec's sect. 3.
 
+**The stresses at the output's times.** *Added 2026-12-21 11:24 MST.* The stresses
+are at the half levels, so sample $n$ of a stress or of $p$ is the
+mean of its levels at $t_{n-1/2}$ and $t_{n+1/2}$, the second taken
+after the explosion and the free surface's rule 1 have acted on it:
+the acoustic tool's velocity receivers do the same (its sect. 3). The
+last sample takes one more stress half step, which no velocity sample
+sees. $p$ is $-\tfrac12$ of the sum of the two normal stresses' samples,
+each summed over its stencil in double.
+
 ## 4. The free surface
 
 **Method: stress imaging, with the surface on the row of the normal
@@ -162,6 +186,19 @@ measures what that costs. The adjusted one-sided stencils of Kristek
 and others (2002) are reported as more accurate still and are noted
 for a later version.
 
+**The explosion and the pressure are a pair** (*added 2026-12-21 11:24 MST*): the
+explosion's table, scattered with onto both normal stresses, is the
+transpose of $p$'s, gathered with from them, up to the cell area and
+the $-\tfrac12$. In the transform of the time index a force carries its
+two-sample mean $(1+z)/2$ and a stress receiver its mean of half
+levels $(1+z^{-1})/2$, which an explosion and a velocity receiver do
+not; and $\sigma_{xx} + \sigma_{zz} = 2(\lambda+\mu)\,\nabla\cdot\mathbf u$ at the
+receiver. Hence E10's relation, its three-sample mean and its
+modulus. The minus is the continuum's: $v_z$ at $B$ from an explosion
+at $A$ is the moment rate convolved with the dilatation at $A$ of a
+vertical force at $B$ (E8's reference is built on it), and
+$p = -(\lambda+\mu)\,\nabla\cdot\mathbf u$.
+
 **What it costs the adjoint.** Away from a free surface the scheme
 has the acoustic one's symmetry (its sect. 9): the stress differences
 are the negative transposes of the velocity differences, and
@@ -196,6 +233,18 @@ on row 0 is doubled. The rows of $v_z$ start half a cell down and own
 whole cells. *Added 2026-12-19 17:54 MST: without it E4 found reciprocity off by a
 factor of two for a source on the surface, and with it E1 holds the
 horizontal force to Lamb's solution.*
+
+**Stress and pressure receivers** (*added 2026-12-21 11:24 MST*) read their own
+points with the same weights: $p$, $\sigma_{xx}$ and $\sigma_{zz}$ the
+nodes, $\sigma_{xz}$ the shear points, half a cell along both axes.
+Under a free surface the nodes are read with the explosion's table
+below: from the first row under the surface down, one-sided between
+that row and the next, and a point above the first row is refused.
+The surface row holds $\sigma_{zz} = 0$ and a $\sigma_{xx}$ that rule 3
+of sect. 4 makes, neither of which the interior's stencil continues;
+and $p$ is then read with the transpose of the explosion's table, as
+reciprocity asks. $\sigma_{xz}$ is moved to stay inside the grid, as
+$v_z$ is.
 
 **An explosion is spread onto the nodes**, where the two normal
 stresses are, with the same Lagrange weights and the cell area and
@@ -244,8 +293,10 @@ $\beta_{\min}/f_{\max}$. The line also says that a Rayleigh wave on a
 free surface wants more: E1 states how many points this method needs.
 
 **Also refused:** $\beta \ge \alpha$ anywhere, or $\beta$ not
-positive; `source=` or `comp=` not one of its values; an explosion
-above the first row of the grid under a free surface (sect. 5).
+positive; `source=` or `comp=` not one of its values, or `comp=`
+naming one twice; an explosion, or a receiver of $p$, $\sigma_{xx}$ or
+$\sigma_{zz}$ (*since 2026-12-21 11:24 MST*), above the first row of the grid under a
+free surface (sect. 5).
 
 ## 8. Verification: the gates
 
@@ -356,6 +407,37 @@ passes.
   surface strongly enough that the nearest of the periodic sources
   wrapped into the record at 1 percent.*
 - **E9, the agreement gate** of the CUDA backend: sect. 12.
+- **E10, pressure and stress receivers.** *Added 2026-12-21 11:24 MST, before their
+  code.* Four parts.
+  - *An explosion in a whole space read as pressure and as the three
+    stresses*, E8's fixture, against the closed form: with the
+    moment $M(t)$, whose rate is the wavelet, the displacement
+    potential is $\varphi = -[G * M]/(\rho\alpha^2)$ (E8's), the strains
+    its second derivatives, and $\sigma_{xx} = (\lambda+2\mu)\varphi_{xx}
+    + \lambda\varphi_{zz}$, $\sigma_{zz} = \lambda\varphi_{xx} +
+    (\lambda+2\mu)\varphi_{zz}$, $\sigma_{xz} = 2\mu\varphi_{xz}$, $p$ from
+    them. The test writes $[G * M]$ and its first two derivatives in
+    $r$ by the substitution of the acoustic W1 and differentiates
+    under the integral; the Ricker wavelet is the derivative of
+    $(t - t_0)\,e^{-\pi^2 f^2 (t-t_0)^2}$, which is $M$ in closed form.
+    Gate: **0.2 percent** of each trace's peak, E8's for a whole space.
+  - *Reciprocity between an explosion and a force*, which E8 could
+    not hold for want of this receiver. From the scheme alone (sect.
+    4): an explosion at $A$ read as $v_z$ at $B$ gives $g_1$, a force
+    `fz` at $B$ read as $p$ at $A$ gives $g_2$, each fired with the
+    same wavelet, and
+    $g_2[n] = -(\lambda+\mu)_A\,\tfrac14\big(g_1[n-1] + 2g_1[n] + g_1[n+1]\big)$
+    for $n \le n_t - 2$, $g_1[-1] = 0$, $(\lambda+\mu)_A$ the modulus at
+    $A$, whose stencil lies in a homogeneous patch; the same along $x$.
+    Gate: with `free=n`, E4's heterogeneous model, both points between
+    nodes: **$10^{-4}$** of the peak, E4's; with the free surface and $B$
+    on it, **3 percent**, E4's for a point on the surface (sect. 4
+    says why).
+  - *The components side by side*: `comp=vx,vz,p,sxx,szz,sxz` is the
+    six single runs bit for bit, `both` is `vx,vz`, and $p$ is
+    $-\tfrac12(\sigma_{xx} + \sigma_{zz})$ of the same run to
+    **$10^{-6}$** of its peak (the rounding of one sum in single).
+  - *The card*: E9's agreement on the fixtures of the first two parts.
 
 ## 9. The choices, and the rule that decided each
 
@@ -369,12 +451,17 @@ passes.
 | The stability limit is the cautious one and is said not to be proved | documentation: the spec says what is known. A refusal is still the right behaviour past it |
 | A fluid is refused | correct computation: a fluid beside a solid on this grid is not verified here, and the acoustic tool exists |
 | One reference per gate and a gate between the references | reproducibility of the tests themselves: a reference nobody checked is a second opinion, not a gate |
+| $p = -\tfrac12(\sigma_{xx} + \sigma_{zz})$ | interoperability and correct computation: it is the acoustic tool's $p$ in a fluid, and the receiver whose source is the explosion (*2026-12-21 11:24 MST*) |
+| A stress sample is the mean of its two half levels | documentation: every component of a file is on its time axis, as the acoustic tool's velocities are |
+| $p$, $\sigma_{xx}$, $\sigma_{zz}$ under a free surface read with the explosion's table, refused above the first row | correct computation: the transpose of the explosion, which E8 measured better than a table reaching the surface row |
+| `comp=` a list, `both` kept | interoperability with the acoustic tool's `comp=`; reproducibility, since every call written before the list writes the same bytes |
 
 ## 10. What v1 does not do
 
-(*A CUDA backend was on this list until 2026-12-20 09:16 MST: sect. 12.*)
+(*A CUDA backend was on this list until 2026-12-20 09:16 MST: sect. 12. Stress and
+pressure receivers were on it until 2026-12-21 11:24 MST: sect. 1 and 5.*)
 Moment-tensor sources other than the explosion, and an explosion on the free surface
-itself; stress or pressure receivers; a fluid layer;
+itself; a fluid layer;
 attenuation; anisotropy; snapshots; 3-D (item 4); topography (item
 5).
 
@@ -443,6 +530,10 @@ multiply-add on either side, a card counted only when the build
 holds a kernel image for it, and a run larger than the card's free
 memory refused with both numbers. What is this tool's own:
 
+- **Stress and pressure receivers** (*added 2026-12-21 11:24 MST*): one sampling
+  kernel reads one field, or two for $p$, in two passes around the
+  stress half step, the first keeping the level before $t_n$ in double,
+  the second writing the mean, as the cpu does.
 - **One kernel per operator of the cpu loop**, in the loop's order:
   the stress half step; the layer's correction to it across $x$,
   then across $z$ (two kernels, because a corner of the layer takes
