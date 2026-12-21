@@ -57,7 +57,7 @@ git clone https://github.com/gabbro-ca/gabbro.git ../gabbro
 git -C ../gabbro checkout "$tag"                # the core at the pin
 make core-pin CORE=../gabbro                    # the checkout is at the pin's sha
 make CORE=../gabbro                             # build/gbwave, gbacoustic2d, gbelastic2d
-make test CORE=../gabbro                        # the gates of the specs, W1 to W11 and E1 to E9
+make test CORE=../gabbro                        # the gates of the specs, W1 to W11 and E1 to E10
 make examples CORE=../gabbro                    # every example of the manual runs
 ```
 

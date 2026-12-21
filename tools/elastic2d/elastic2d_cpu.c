@@ -413,19 +413,46 @@ static void inject(const elastic2d_plan *p, state *s, int n)
     }
 }
 
+/* a receiver's sum over its stencil of the field f, in double */
+static double stencil_sum(const wave_stencil *st, int i, const wave_real *f)
+{
+    const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
+    const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
+    double         sum = 0.0;
+    int            k;
+
+    for (k = 0; k < st->per; k++) sum += (double)wgt[k] * (double)f[idx[k]];
+    return sum;
+}
+
 /* sample io of every receiver of one component: R v */
 static void sample(const wave_stencil *st, const wave_real *v, int nto, int io,
                    float *out)
 {
-    int i, k;
+    int i;
+
+    for (i = 0; i < st->npt; i++)
+        out[(size_t)i * (size_t)nto + (size_t)io] = (float)stencil_sum(st, i, v);
+}
+
+/* a stress or p at one half level (spec sect. 3): pass 0 keeps the
+ * level before t_n in prev, pass 1 writes the mean of that and the
+ * level after it. p is -1/2 of the two normal stresses' sums */
+static void sample_s(const elastic2d_plan *p, const state *s, int comp, int pass,
+                     double *prev, int io, float *out)
+{
+    const wave_stencil *st = comp == ELASTIC2D_SXZ ? &p->rsh : &p->rnd;
+    int                 i;
 
     for (i = 0; i < st->npt; i++) {
-        const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
-        const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
-        double         sum = 0.0;
+        double v;
 
-        for (k = 0; k < st->per; k++) sum += (double)wgt[k] * (double)v[idx[k]];
-        out[(size_t)i * (size_t)nto + (size_t)io] = (float)sum;
+        if (comp == ELASTIC2D_SXX)      v = stencil_sum(st, i, s->sxx);
+        else if (comp == ELASTIC2D_SZZ) v = stencil_sum(st, i, s->szz);
+        else if (comp == ELASTIC2D_SXZ) v = stencil_sum(st, i, s->sxz);
+        else v = -0.5 * (stencil_sum(st, i, s->sxx) + stencil_sum(st, i, s->szz));
+        if (pass == 0) prev[i] = v;
+        else out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)(0.5 * (prev[i] + v));
     }
 }
 
@@ -434,36 +461,58 @@ static void sample(const wave_stencil *st, const wave_real *v, int nto, int io,
 int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
                       size_t msgn)
 {
-    const size_t one = (size_t)p->rvx.npt * (size_t)p->nto;
-    float       *ovx = p->comp == ELASTIC2D_VZ ? NULL : out;
-    float       *ovz = p->comp == ELASTIC2D_VX ? NULL
-                     : (p->comp == ELASTIC2D_BOTH ? out + one : out);
+    const size_t one = (size_t)p->nrec * (size_t)p->nto;
     state        s;
+    double      *prev = NULL;
     unsigned     mode = 0;
-    int          n;
+    int          n, c;
 
     if (state_alloc(p, &s) != 0) {
         snprintf(msg, msgn, "out of memory");
         return -1;
     }
+    if (p->anys) {
+        prev = malloc((size_t)p->ncomp * (size_t)p->nrec * sizeof *prev);
+        if (prev == NULL) {
+            state_free(&s);
+            snprintf(msg, msgn, "out of memory");
+            return -1;
+        }
+    }
     if (p->flush) mode = wavefd_denormals_off();
     wavefd_progress("elastic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
-        if (n % p->jt == 0) {
-            if (ovx != NULL) sample(&p->rvx, s.vx, p->nto, n / p->jt, ovx);
-            if (ovz != NULL) sample(&p->rvz, s.vz, p->nto, n / p->jt, ovz);
+        const int keep = n % p->jt == 0, io = n / p->jt;
+
+        /* the velocities at t_n; a stress's level before t_n */
+        for (c = 0; keep && c < p->ncomp; c++) {
+            const int k = p->comp[c];
+
+            if (k == ELASTIC2D_VX)      sample(&p->rvx, s.vx, p->nto, io, out + (size_t)c * one);
+            else if (k == ELASTIC2D_VZ) sample(&p->rvz, s.vz, p->nto, io, out + (size_t)c * one);
+            else sample_s(p, &s, k, 0, prev + (size_t)c * (size_t)p->nrec, io, NULL);
         }
-        if (n == p->nt - 1) break;
+        if (n == p->nt - 1 && !p->anys) break;
         step_s(p, &s);
         layer_s(p, &s);
         inject_s(p, &s, n);
         surface(p, &s);
+        /* a stress's level after t_n, and the mean of the two */
+        for (c = 0; keep && p->anys && c < p->ncomp; c++) {
+            const int k = p->comp[c];
+
+            if (k != ELASTIC2D_VX && k != ELASTIC2D_VZ)
+                sample_s(p, &s, k, 1, prev + (size_t)c * (size_t)p->nrec, io,
+                         out + (size_t)c * one);
+        }
+        if (n == p->nt - 1) break;
         step_v(p, &s);
         layer_v(p, &s);
         inject(p, &s, n);
         wavefd_progress("elastic2d", p->progress, n + 1, p->nt - 1);
     }
     if (p->flush) wavefd_denormals_restore(mode);
+    free(prev);
     state_free(&s);
     return 0;
 }

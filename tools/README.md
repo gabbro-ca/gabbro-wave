@@ -1,6 +1,6 @@
 # Tools
 
-Updated 2026-12-21 11:21 MST
+Updated 2026-12-21 11:29 MST
 
 One directory per tool, each with a `tool.toml`, the same registry
 pattern as the core: the toml is the single source of truth and the
@@ -18,7 +18,7 @@ whole manual, references included):
 | tool | what it does | backends | spec | what the tests hold it to |
 |---|---|---|---|---|
 | `acoustic2d` | the pressure gather of line sources in a 2-D acoustic medium of velocity and density, by staggered finite differences of order 2 to 16 with a convolutional perfectly matched layer and, on request, a free surface on top (the image of the pressure); volume sources or forces, pressure or particle-velocity receivers, by coordinate | cpu, cuda | `docs/specs/acoustic2d-v1.md` | the gates W1 to W11 of the spec: the analytic line-source solution, the measured convergence order, the layer's reflection, reciprocity, the stability limit, the dispersion line, linearity and time invariance, the refusals, W9, the cpu/gpu agreement gate, W10, the free surface against the method of images in closed form and on the grid, and W11, the velocity receivers and the forces in closed form and in reciprocity with each other |
-| `elastic2d` | the particle-velocity gather of line forces or line explosions in a 2-D isotropic elastic medium of P velocity, S velocity and density, P-SV motion, by staggered velocity-stress finite differences with a free surface (stress imaging) and a convolutional perfectly matched layer |cpu, cuda | `docs/specs/elastic2d-v1.md` | the gates E1 to E9 of the spec: Lamb's problem against its closed form, a layer over a half-space against a reflectivity reference, the two references against each other, reciprocity, the stability limit, linearity and time invariance, the refusals, and the explosion against its closed form in a whole space and against Garvin's solution under the free surface, and the cpu/gpu agreement gate |
+| `elastic2d` | the gather of particle velocity, pressure or stress from line forces or line explosions in a 2-D isotropic elastic medium of P velocity, S velocity and density, P-SV motion, by staggered velocity-stress finite differences with a free surface (stress imaging) and a convolutional perfectly matched layer |cpu, cuda | `docs/specs/elastic2d-v1.md` | the gates E1 to E10 of the spec: Lamb's problem against its closed form, a layer over a half-space against a reflectivity reference, the two references against each other, reciprocity, the stability limit, linearity and time invariance, the refusals, and the explosion against its closed form in a whole space and against Garvin's solution under the free surface, the cpu/gpu agreement gate, and the pressure and stress receivers against an explosion's closed form and in reciprocity with a force |
 
 Building needs a core checkout at the pin (`README.md`, Building).
 Each file of a tool has one job: `main.c` is the command line and the

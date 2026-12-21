@@ -62,7 +62,7 @@ int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto, int cuda)
     const int64_t lx   = j->npml > 0 ? 2 * (int64_t)j->npml + 1 : 0;
     const int64_t lz   = j->npml > 0 ? ptop + j->npml + 1 : 0;
     const int64_t per  = (int64_t)j->order * j->order;
-    const int64_t nc   = j->comp == ELASTIC2D_BOTH ? 2 : 1;
+    const int64_t nc   = j->ncomp;
     int64_t       need;
 
     need  = (int64_t)j->grid.n1 * j->grid.n2 * 4 * nmod;       /* vp, vs, den */
@@ -71,7 +71,8 @@ int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto, int cuda)
     need += ((int64_t)j->nsrc + j->nrec) * 16;                  /* sxz, rxz */
     need += fld * 4 * 5;                                        /* five coefficients */
     need += (nx + nz) * 4 * 4 + nx * 4;                         /* the layer's profiles, fsdt */
-    need += ((int64_t)j->nsrc + 2 * j->nrec) * per * 12;        /* the stencils */
+    need += ((int64_t)j->nsrc + nc * j->nrec) * per * 12;       /* the stencils */
+    need += nc * j->nrec * 8;                                   /* a stress's half level */
     if (cuda) {
         need += (int64_t)j->nsrc * per * 24;                    /* the injection by node */
     } else {
@@ -166,6 +167,49 @@ static void to_grid(const elastic2d_plan *p, const wave_grid *g, const double *x
     }
 }
 
+/* the receivers' tables, one per kind comp= names (spec sect. 5): vx
+ * and vz on their grids; p, sxx and szz on the nodes, under a free
+ * surface from the first row down as the explosion's, a point above
+ * that row refused; sxz on the shear points */
+static int receivers(elastic2d_plan *p, const elastic2d_job *j, const double *xi1,
+                     const double *xi2, char *msg, size_t msgn)
+{
+    const int hw = p->hw, top = j->free ? 1 : 0;
+    int       c, i, rc = 0;
+
+    for (c = 0; c < j->ncomp && rc == 0; c++) {
+        const int k = j->comp[c];
+
+        if (k == ELASTIC2D_VX && p->rvx.idx == NULL)
+            rc = wave_stencil_make(&p->rvx, j->nrec, xi1, xi2, 0.0, 0.5, p->nz, p->nz,
+                                   p->nx - 1, hw, 2 * hw);
+        else if (k == ELASTIC2D_VZ && p->rvz.idx == NULL)
+            rc = wave_stencil_make(&p->rvz, j->nrec, xi1, xi2, 0.5, 0.0, p->nz,
+                                   p->nz - 1, p->nx, hw, 2 * hw);
+        else if (k == ELASTIC2D_SXZ && p->rsh.idx == NULL)
+            rc = wave_stencil_make(&p->rsh, j->nrec, xi1, xi2, 0.5, 0.5, p->nz,
+                                   p->nz - 1, p->nx - 1, hw, 2 * hw);
+        else if ((k == ELASTIC2D_P || k == ELASTIC2D_SXX || k == ELASTIC2D_SZZ) &&
+                 p->rnd.idx == NULL) {
+            for (i = 0; top && i < j->nrec; i++) {
+                if (xi1[i] < 1.0 - 1e-6) {
+                    snprintf(msg, msgn, "receiver %d at z=%g reads p, sxx or szz "
+                             "and is above the first row of the grid under the "
+                             "free surface, z=%g; put it there or deeper, or "
+                             "read vx or vz", i + 1, j->rxz[2 * i + 1],
+                             j->grid.o1 + j->grid.d1);
+                    return -1;
+                }
+            }
+            rc = wave_stencil_make(&p->rnd, j->nrec, xi1, xi2, (double)top, 0.0,
+                                   p->nz, p->nz - top, p->nx, hw, 2 * hw);
+            for (i = 0; rc == 0 && i < p->rnd.npt * p->rnd.per; i++) p->rnd.idx[i] += top;
+        }
+    }
+    if (rc != 0) snprintf(msg, msgn, "out of memory");
+    return rc;
+}
+
 int elastic2d_plan_make(elastic2d_plan *p, const elastic2d_job *j,
                         char *msg, size_t msgn)
 {
@@ -190,8 +234,12 @@ int elastic2d_plan_make(elastic2d_plan *p, const elastic2d_job *j,
     p->nx       = g->n2 + 2 * j->npml;
     p->nz       = g->n1 + p->ptop + j->npml;
     p->source   = j->source;
-    p->comp     = j->comp;
-    p->ncomp    = j->comp == ELASTIC2D_BOTH ? 2 : 1;
+    p->ncomp    = j->ncomp;
+    p->nrec     = j->nrec;
+    for (m = 0; m < j->ncomp; m++) {
+        p->comp[m] = j->comp[m];
+        if (j->comp[m] != ELASTIC2D_VX && j->comp[m] != ELASTIC2D_VZ) p->anys = 1;
+    }
     p->nt       = j->nt;
     p->jt       = j->jt;
     p->nto      = (j->nt - 1) / j->jt + 1;
@@ -324,13 +372,7 @@ int elastic2d_plan_make(elastic2d_plan *p, const elastic2d_job *j,
         }
     }
     to_grid(p, g, j->rxz, j->nrec, xi1, xi2);
-    if (wave_stencil_make(&p->rvx, j->nrec, xi1, xi2, 0.0, 0.5, p->nz, p->nz,
-                          p->nx - 1, hw, 2 * hw) != 0 ||
-        wave_stencil_make(&p->rvz, j->nrec, xi1, xi2, 0.5, 0.0, p->nz, p->nz - 1,
-                          p->nx, hw, 2 * hw) != 0) {
-        snprintf(msg, msgn, "out of memory");
-        goto out;
-    }
+    if (receivers(p, j, xi1, xi2, msg, msgn) != 0) goto out;
     rc = 0;
 out:
     free(xi1);
@@ -348,5 +390,7 @@ void elastic2d_plan_free(elastic2d_plan *p)
     wave_stencil_free(&p->src);
     wave_stencil_free(&p->rvx);
     wave_stencil_free(&p->rvz);
+    wave_stencil_free(&p->rnd);
+    wave_stencil_free(&p->rsh);
     memset(p, 0, sizeof *p);
 }

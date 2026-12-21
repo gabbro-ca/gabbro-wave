@@ -38,6 +38,48 @@
 #define REST_FRAC  1e-3     /* a first sample past this is not at rest */
 #define TWO_PI     6.28318530717958647692
 
+/* comp=: a comma list of vx, vz, p, sxx, szz and sxz, each at most
+ * once, into j->comp in its order (both is vx,vz, as before the list);
+ * names, the list as the header gives it back. 0, or 1 when refused,
+ * the message said, typed the list as the call gave it */
+static int parse_comp(const char *list, const char *typed, elastic2d_job *j,
+                      char *names, size_t nn)
+{
+    static const char *const known[] = { "vx", "vz", "p", "sxx", "szz", "sxz" };
+    const char *at = list;
+    size_t      used = 0;
+    int         k, i;
+
+    j->ncomp = 0;
+    names[0] = '\0';
+    for (;;) {
+        const char *end = strchr(at, ',');
+        size_t      len = end != NULL ? (size_t)(end - at) : strlen(at);
+
+        for (k = 0; k < ELASTIC2D_NCOMP_MAX; k++) {
+            if (strlen(known[k]) == len && strncmp(at, known[k], len) == 0) break;
+        }
+        if (k == ELASTIC2D_NCOMP_MAX || j->ncomp == ELASTIC2D_NCOMP_MAX) {
+            fprintf(stderr, PROG ": comp=%s must be both, or a comma list of vx, "
+                    "vz, p, sxx, szz and sxz, each at most once\n", typed);
+            return 1;
+        }
+        for (i = 0; i < j->ncomp; i++) {
+            if (j->comp[i] == k) {
+                fprintf(stderr, PROG ": comp=%s names %s twice; each at most "
+                        "once\n", typed, known[k]);
+                return 1;
+            }
+        }
+        j->comp[j->ncomp++] = k;
+        used += (size_t)snprintf(names + used, nn - used, "%s%s",
+                                 j->ncomp > 1 ? "," : "", known[k]);
+        if (end == NULL) break;
+        at = end + 1;
+    }
+    return 0;
+}
+
 static int fail_msg(const char *msg)
 {
     fprintf(stderr, PROG ": %s\n", msg);
@@ -86,7 +128,7 @@ int gb_tool_elastic2d(int argc, char **argv)
     double          fpeak = 0.0, fmax = 0.0, wmax = 0.0, o1, kh, eps;
     int64_t         budget, need, total, nmod;
     int             have_plan = 0, have_xz, nto, nc, i, cuda = 0, rc = 0;
-    char            msg[256];
+    char            msg[256], names[40];
 
     gb_error_clear(&e);
     memset(&j, 0, sizeof j);
@@ -160,15 +202,12 @@ int gb_tool_elastic2d(int argc, char **argv)
         rc = 1;
         goto done;
     }
-    if (strcmp(comp, "vz") == 0)        j.comp = ELASTIC2D_VZ;
-    else if (strcmp(comp, "vx") == 0)   j.comp = ELASTIC2D_VX;
-    else if (strcmp(comp, "both") == 0) j.comp = ELASTIC2D_BOTH;
-    else {
-        fprintf(stderr, PROG ": comp=%s is not vz, vx or both\n", comp);
+    if (parse_comp(strcmp(comp, "both") == 0 ? "vx,vz" : comp, comp, &j, names,
+                   sizeof names) != 0) {
         rc = 1;
         goto done;
     }
-    nc = j.comp == ELASTIC2D_BOTH ? 2 : 1;
+    nc = j.ncomp;
     if (j.order < 2 || j.order > WAVEFD_ORDER_MAX || j.order % 2 != 0) {
         fprintf(stderr, PROG ": order=%d must be even, from 2 to %d\n",
                 j.order, WAVEFD_ORDER_MAX);
@@ -394,13 +433,12 @@ int gb_tool_elastic2d(int argc, char **argv)
     if (gb_axis_set(out, 1, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
     ax.n = j.nrec; ax.d = 1.0; ax.o = 0.0; ax.label = "Receiver"; ax.unit = "";
     if (gb_axis_set(out, 2, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
-    if (nc == 2) {
-        ax.n = 2; ax.label = "Component";
+    if (nc > 1) {
+        ax.n = nc; ax.label = "Component";
         if (gb_axis_set(out, 3, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
     }
     if (gb_format_set(out, GB_NATIVE_FLOAT, &e) != 0 ||
-        gb_put_string(out, "elastic2d_comp",
-                      j.comp == ELASTIC2D_BOTH ? "vx,vz" : comp, &e) != 0) {
+        gb_put_string(out, "elastic2d_comp", names, &e) != 0) {
         rc = gbcli_fail(PROG, &e);
         goto done;
     }

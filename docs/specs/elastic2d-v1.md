@@ -1,6 +1,6 @@
 # 2-D elastic velocity-stress finite differences with a free surface: spec, v1
 
-Updated 2026-12-21 11:24 MST
+Updated 2026-12-21 11:29 MST
 
 **Status: spec, written 2026-12-19 17:29 MST before any code of the
 tool**, per the spec-before-code rule (`CONTRIBUTING.md`). It governs
@@ -438,6 +438,17 @@ passes.
     $-\tfrac12(\sigma_{xx} + \sigma_{zz})$ of the same run to
     **$10^{-6}$** of its peak (the rounding of one sum in single).
   - *The card*: E9's agreement on the fixtures of the first two parts.
+
+  *Measured 2026-12-21 11:29 MST on the cpu (an arm64 mac, clang 21): the whole space
+  $8\times10^{-4}$ of the peak, the worst of $p$ and the three stresses;
+  reciprocity between an explosion and a force $8\times10^{-7}$ to
+  $2.2\times10^{-6}$ away from the free surface, at orders 4 and 8 and
+  along both axes, and 2.4 percent with $B$ on the surface; $p$
+  against $-\tfrac12(\sigma_{xx} + \sigma_{zz})$ $8\times10^{-8}$. Every
+  call that existed before the list writes the bytes it wrote: a
+  force on the surface read as `both`, `fx` read as `vz` at order 8,
+  an explosion with `free=n` read as `vx` under `jt=3`, and one under
+  the surface with the defaults.*
 
 ## 9. The choices, and the rule that decided each
 
