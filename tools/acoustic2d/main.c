@@ -50,6 +50,18 @@ static int inside(const wave_grid *g, double x, double z)
            z >= g->o1 - ez && z <= g->o1 + (g->n1 - 1) * g->d1 + ez;
 }
 
+/* the points of a table on the top of the model, within a millionth
+ * of a cell: under a free surface the pressure there is zero */
+static int on_top(const wave_grid *g, const double *xz, int n)
+{
+    int i, k = 0;
+
+    for (i = 0; i < n; i++) {
+        if (fabs(xz[2 * i + 1] - g->o1) <= 1e-6 * g->d1) k++;
+    }
+    return k;
+}
+
 static int check_points(const wave_grid *g, const double *xz, int n,
                         const char *what)
 {
@@ -126,6 +138,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
     j.pmlr  = gbcli_float(&a, "pmlr",  1e-6);
     j.jt    = gbcli_int  (&a, "jt",    1);
     j.flush = gbcli_bool (&a, "flush", 1);
+    j.free  = gbcli_bool (&a, "free",  0);
     have_xz = gbcli_has(&a, "sx") || gbcli_has(&a, "sz");
 
     if (vpath == NULL) {
@@ -325,6 +338,18 @@ int gb_tool_acoustic2d(int argc, char **argv)
                 "order= or lower the wavelet's frequency\n",
                 2.0 * 3.14159265358979323846 / kh, p.cmin, fmax, j.order,
                 100.0 * eps);
+    }
+    /* points on a free surface fire and read nothing (spec sect. 6) */
+    if (j.free) {
+        const int ks = on_top(&j.grid, sxz, j.nsrc), kr = on_top(&j.grid, rxz, j.nrec);
+
+        if (ks > 0 || kr > 0) {
+            fprintf(stderr, PROG ": %d of %d sources and %d of %d receivers "
+                    "lie on the free surface z=%g, where the pressure is "
+                    "zero: they fire and read nothing; a point under it, "
+                    "however shallow, does\n", ks, j.nsrc, kr, j.nrec,
+                    j.grid.o1);
+        }
     }
     /* a wavelet that is switched on with a step */
     for (i = 0; i < j.nwtr; i++) {

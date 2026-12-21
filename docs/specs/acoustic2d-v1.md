@@ -1,6 +1,6 @@
 # 2-D acoustic finite differences: spec, v1
 
-Updated 2026-12-21 10:59 MST
+Updated 2026-12-21 11:09 MST
 
 **Status: spec, written 2026-12-19 before any code here**, per the
 spec-before-code rule (`CONTRIBUTING.md`). *Amended 2026-12-19 16:56
@@ -542,6 +542,20 @@ each when the gate first passes.
   That the gathers of `free=n` are the bytes the tool wrote before
   `free=` existed is measured once, by hand, against the build of
   the commit before it, and recorded here.
+  *Measured 2026-12-21 11:09 MST on the cpu (an arm64 mac, clang 21): the images in
+  closed form 0.09 percent, the receiver 2.1 m under the surface
+  0.07 percent; on the grid $8\times10^{-7}$; the layer beside the
+  surface $8\times10^{-6}$ ($-102$ dB), bare edges 89 percent;
+  reciprocity $5\times10^{-6}$; the limits named to the bound, which
+  the light top rows put 0.8 percent (order 4) and 2.7 percent (order
+  8) under the one without the surface. A receiver first placed 15.6
+  m over the source measured 0.7 percent: it lay inside the source's
+  stencil of 8 nodes, which is the source's near field and not the
+  surface, and order 16 made it 1.8 percent. It was moved 80 m to
+  the side before the gate was run again. The gathers of `free=n`
+  are the bytes of the build before `free=` on the fixtures of W1,
+  W3 (with the layer and without), W4 at order 8 and W9's twelve
+  sources.*
 
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 

@@ -19,7 +19,7 @@ name    = "acoustic2d"
 summary = "2-D acoustic finite-difference modelling of a gather from a wavelet, a velocity model and coordinates."
 
 usage = [
-    "{gb}acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
+    "{gb}acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "{gb}wavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | {gb}acoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf",
 ]
 
@@ -50,6 +50,14 @@ npml= cells of convolutional perfectly matched layer are added
 outside the model on every side, so every coordinate stays a model
 coordinate; pmlr= is the layer's theoretical reflection coefficient.
 npml=0 leaves reflecting edges.
+
+free=y makes the top of the model, z = o1, a free surface: the
+pressure is held at zero on the model's first row by its odd image
+above it, which is exact to the scheme's order, and the layer is then
+on the two sides and under the model only. A source or receiver near
+the surface has its stencil folded across it (the method of images),
+and one on the surface fires or reads nothing, which a stderr line
+says. free=n, the default, leaves the layer on all four sides.
 
 Refused: a wavelet whose d1 is past the stability limit of this model
 and order=, with the limit in the message. Warned of, on stderr, and
@@ -208,6 +216,12 @@ name = "pmlr"
 type = "float"
 default = "1e-6"
 doc  = "the layer's theoretical reflection coefficient at normal incidence, between 0 and 1"
+
+[[param]]
+name = "free"
+type = "bool"
+default = "n"
+doc  = "y makes the top of the model a free surface (the pressure zero on its first row), with the layer on the other three sides; n puts the layer on all four"
 
 [[param]]
 name = "jt"

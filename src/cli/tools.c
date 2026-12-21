@@ -64,6 +64,10 @@ static const gb_param params_acoustic2d[] = {
     { "pmlr",   "float",  "1e-6",
       "the layer's theoretical reflection coefficient at normal "
       "incidence, between 0 and 1", NULL, NULL },
+    { "free",   "bool",   "n",
+      "y makes the top of the model a free surface (the pressure "
+      "zero on its first row), with the layer on the other three "
+      "sides; n puts the layer on all four", NULL, NULL },
     { "jt",     "int",    "1",
       "write every jt-th time step", NULL, NULL },
     { "flush",  "bool",   "y",
@@ -109,6 +113,14 @@ static const char desc_acoustic2d[] =
     "coordinate; pmlr= is the layer's theoretical reflection coefficient.\n"
     "npml=0 leaves reflecting edges.\n"
     "\n"
+    "free=y makes the top of the model, z = o1, a free surface: the\n"
+    "pressure is held at zero on the model's first row by its odd image\n"
+    "above it, which is exact to the scheme's order, and the layer is then\n"
+    "on the two sides and under the model only. A source or receiver near\n"
+    "the surface has its stencil folded across it (the method of images),\n"
+    "and one on the surface fires or reads nothing, which a stderr line\n"
+    "says. free=n, the default, leaves the layer on all four sides.\n"
+    "\n"
     "Refused: a wavelet whose d1 is past the stability limit of this model\n"
     "and order=, with the limit in the message. Warned of, on stderr, and\n"
     "the run goes on: a grid too coarse for the wavelet (the points per\n"
@@ -143,7 +155,7 @@ static const char desc_acoustic2d[] =
     "the padded grid, the stability limit, and the two frequencies read\n"
     "from the wavelet's spectrum.\n";
 static const char *const usage_acoustic2d[] = {
-    "" GB_CLI_PREFIX "acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
+    "" GB_CLI_PREFIX "acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "" GB_CLI_PREFIX "wavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | " GB_CLI_PREFIX "acoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf",
 };
 static const gb_input inputs_acoustic2d[] = {

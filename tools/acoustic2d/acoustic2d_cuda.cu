@@ -22,7 +22,8 @@
  * time loop there, one kernel per operator of acoustic2d_cpu.c and
  * each written with that operator's arithmetic in that operator's
  * order: the two half steps, the layer's correction to each along x
- * and along z, the injection and the sampling. every kernel writes
+ * and along z, the free surface's images, the injection and the
+ * sampling. every kernel writes
  * each element from one thread, so a run is repeatable to the bit;
  * the injection, where the stencils of two sources can share a node,
  * is laid out by node for that. everything is single precision but
@@ -52,7 +53,8 @@ struct shape {
     int       nx, nz;       /* padded grid nodes */
     int       hw;           /* the stencil's half width and the halo */
     int       npml;
-    int       nl;           /* layer columns (or rows): 2 npml + 1, or 0 */
+    int       ptop;         /* layer cells above the model: 0 under a free surface */
+    int       nlx, nlz;     /* layer columns, 2 npml + 1, and rows, ptop + npml + 1; or 0 */
     long long sz;           /* the stride between columns: nz + 2 hw */
     const float *cx;        /* the weights over dx, on the card */
     const float *cz;        /* the weights over dz, on the card */
@@ -63,11 +65,16 @@ __device__ __forceinline__ long long at(const shape &g, int ix, int iz)
     return ((long long)ix + g.hw) * g.sz + iz + g.hw;
 }
 
-/* the node index of layer column c on an axis of n nodes, as
- * acoustic2d_layer_index has it */
-__device__ __forceinline__ int layer_index(const shape &g, int c, int n)
+/* the node index of layer column or row c, as acoustic2d_layer_ix
+ * and acoustic2d_layer_iz have it */
+__device__ __forceinline__ int layer_ix(const shape &g, int c)
 {
-    return c < g.npml ? c : n - 1 - g.npml + (c - g.npml);
+    return c < g.npml ? c : g.nx - 1 - g.npml + (c - g.npml);
+}
+
+__device__ __forceinline__ int layer_iz(const shape &g, int c)
+{
+    return c < g.ptop ? c : g.nz - 1 - g.npml + (c - g.ptop);
 }
 
 /* the four derivatives at one point, as acoustic2d_cpu.c sums them */
@@ -142,10 +149,10 @@ __global__ void layer_vx_kernel(const float *__restrict__ p, float *__restrict__
     long long a;
     float     v;
 
-    if (idx >= (unsigned)g.nl * (unsigned)g.nz) return;
+    if (idx >= (unsigned)g.nlx * (unsigned)g.nz) return;
     c  = (int)(idx / (unsigned)g.nz);
     iz = (int)(idx % (unsigned)g.nz);
-    ix = layer_index(g, c, g.nx);
+    ix = layer_ix(g, c);
     if (ix >= g.nx - 1 || xah[ix] == 0.0f) return;
     a  = at(g, ix, iz);
     v  = xbh[ix] * psi[idx] + xah[ix] * dx_fwd(g, p, a);
@@ -164,10 +171,10 @@ __global__ void layer_vz_kernel(const float *__restrict__ p, float *__restrict__
     long long a;
     float     v;
 
-    if (idx >= (unsigned)g.nx * (unsigned)g.nl) return;
-    ix = (int)(idx / (unsigned)g.nl);
-    c  = (int)(idx % (unsigned)g.nl);
-    iz = layer_index(g, c, g.nz);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nlz) return;
+    ix = (int)(idx / (unsigned)g.nlz);
+    c  = (int)(idx % (unsigned)g.nlz);
+    iz = layer_iz(g, c);
     if (iz >= g.nz - 1 || zah[iz] == 0.0f) return;
     a  = at(g, ix, iz);
     v  = zbh[iz] * psi[idx] + zah[iz] * dz_fwd(g, p, a);
@@ -186,10 +193,10 @@ __global__ void layer_px_kernel(float *__restrict__ p, const float *__restrict__
     long long a;
     float     v;
 
-    if (idx >= (unsigned)g.nl * (unsigned)g.nz) return;
+    if (idx >= (unsigned)g.nlx * (unsigned)g.nz) return;
     c  = (int)(idx / (unsigned)g.nz);
     iz = (int)(idx % (unsigned)g.nz);
-    ix = layer_index(g, c, g.nx);
+    ix = layer_ix(g, c);
     if (xan[ix] == 0.0f) return;
     a  = at(g, ix, iz);
     v  = xbn[ix] * psi[idx] + xan[ix] * dx_bwd(g, vx, a);
@@ -208,16 +215,41 @@ __global__ void layer_pz_kernel(float *__restrict__ p, const float *__restrict__
     long long a;
     float     s = 0.0f, v;
 
-    if (idx >= (unsigned)g.nx * (unsigned)g.nl) return;
-    ix = (int)(idx / (unsigned)g.nl);
-    c  = (int)(idx % (unsigned)g.nl);
-    iz = layer_index(g, c, g.nz);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nlz) return;
+    ix = (int)(idx / (unsigned)g.nlz);
+    c  = (int)(idx % (unsigned)g.nlz);
+    iz = layer_iz(g, c);
     if (zan[iz] == 0.0f) return;
     a  = at(g, ix, iz);
     for (int m = 0; m < g.hw; m++) s += g.cz[m] * (vz[a + m] - vz[a - m - 1]);
     v  = zbn[iz] * psi[idx] + zan[iz] * s;
     psi[idx] = v;
     p[a]    -= kdt[a] * v;
+}
+
+/* the free surface's images (spec sect. 5), one thread per column as
+ * acoustic2d_cpu.c writes them: the pressure zero on row 0 and odd
+ * above it, before the velocity half step */
+__global__ void images_p_kernel(float *__restrict__ p, shape g)
+{
+    int       ix = blockIdx.x * blockDim.x + threadIdx.x;
+    long long a;
+
+    if (ix >= g.nx) return;
+    a    = at(g, ix, 0);
+    p[a] = 0.0f;
+    for (int k = 1; k <= g.hw; k++) p[a - k] = -p[a + k];
+}
+
+/* vz even above row 0, before the pressure half step */
+__global__ void images_v_kernel(float *__restrict__ vz, shape g)
+{
+    int       ix = blockIdx.x * blockDim.x + threadIdx.x;
+    long long a;
+
+    if (ix >= g.nx) return;
+    a = at(g, ix, 0);
+    for (int k = 1; k <= g.hw; k++) vz[a - k] = vz[a + k - 1];
 }
 
 /* p <- p + dt kappa J qbar, by node: node t takes its entries
@@ -274,6 +306,8 @@ extern "C" int acoustic2d_cuda_probe(const char **reason)
                                 (const void *)layer_vz_kernel,
                                 (const void *)layer_px_kernel,
                                 (const void *)layer_pz_kernel,
+                                (const void *)images_p_kernel,
+                                (const void *)images_v_kernel,
                                 (const void *)inject_kernel,
                                 (const void *)sample_kernel };
     cudaFuncAttributes at_;
@@ -313,9 +347,10 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
                                    char *msg, size_t msgn)
 {
     const size_t    nfld = acoustic2d_field_size(p);
-    const int       nl   = acoustic2d_layer_count(p);
-    const size_t    nxl  = (size_t)nl * (size_t)p->nz + 1;
-    const size_t    nzl  = (size_t)nl * (size_t)p->nx + 1;
+    const int       nlx  = acoustic2d_layer_nx(p);
+    const int       nlz  = acoustic2d_layer_nz(p);
+    const size_t    nxl  = (size_t)nlx * (size_t)p->nz + 1;
+    const size_t    nzl  = (size_t)nlz * (size_t)p->nx + 1;
     const long long ngrd = (long long)p->nx * p->nz;
     const size_t    nwav = (size_t)p->nwtr * (size_t)p->nt;
     const size_t    nout = (size_t)p->rec.npt * (size_t)p->nto;
@@ -337,7 +372,8 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
     int             nnode, ne = p->src.npt * p->src.per, n, rc = 0;
 
     memset(&g, 0, sizeof g);
-    g.nx = p->nx; g.nz = p->nz; g.hw = p->hw; g.npml = p->npml; g.nl = nl;
+    g.nx = p->nx; g.nz = p->nz; g.hw = p->hw; g.npml = p->npml; g.ptop = p->ptop;
+    g.nlx = nlx; g.nlz = nlz;
     g.sz = (long long)p->nz + 2 * p->hw;
 
     /* a kernel numbers its threads in 32 bits: a 64-bit divide per
@@ -410,18 +446,20 @@ extern "C" int acoustic2d_cuda_run(const acoustic2d_plan *p, float *out,
             sample_kernel<<<blocks(p->rec.npt), THREADS>>>(
                 d_p, d_ridx, d_rw, d_out, p->rec.npt, p->rec.per, p->nto, n / p->jt);
         if (n == p->nt - 1) break;
+        if (p->free) images_p_kernel<<<blocks(p->nx), THREADS>>>(d_p, g);
         step_v_kernel<<<blocks(ngrd), THREADS>>>(d_p, d_vx, d_vz, d_bx, d_bz, g);
-        if (nl > 0) {
-            layer_vx_kernel<<<blocks((long long)nl * p->nz), THREADS>>>(
+        if (nlx > 0) {
+            layer_vx_kernel<<<blocks((long long)nlx * p->nz), THREADS>>>(
                 d_p, d_vx, d_bx, d_ppx, d_xbh, d_xah, g);
-            layer_vz_kernel<<<blocks((long long)p->nx * nl), THREADS>>>(
+            layer_vz_kernel<<<blocks((long long)p->nx * nlz), THREADS>>>(
                 d_p, d_vz, d_bz, d_ppz, d_zbh, d_zah, g);
         }
+        if (p->free) images_v_kernel<<<blocks(p->nx), THREADS>>>(d_vz, g);
         step_p_kernel<<<blocks(ngrd), THREADS>>>(d_p, d_vx, d_vz, d_kdt, g);
-        if (nl > 0) {
-            layer_px_kernel<<<blocks((long long)nl * p->nz), THREADS>>>(
+        if (nlx > 0) {
+            layer_px_kernel<<<blocks((long long)nlx * p->nz), THREADS>>>(
                 d_p, d_vx, d_kdt, d_pvx, d_xbn, d_xan, g);
-            layer_pz_kernel<<<blocks((long long)p->nx * nl), THREADS>>>(
+            layer_pz_kernel<<<blocks((long long)p->nx * nlz), THREADS>>>(
                 d_p, d_vz, d_kdt, d_pvz, d_zbn, d_zan, g);
         }
         inject_kernel<<<blocks(nnode), THREADS>>>(

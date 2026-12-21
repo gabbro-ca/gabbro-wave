@@ -88,6 +88,20 @@ typedef struct {
 int  wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
                        const double *xi2, double sh1, double sh2,
                        int n1, int m1, int m2, int hw, int npts);
+
+/* the same table under a free surface on node row 0 of axis 1
+ * (acoustic2d spec sect. 4): along axis 1 the stencil is not moved
+ * down at the top but reaches above row 0, as a point's in the whole
+ * space would, and what it reaches there is folded onto the mirror
+ * point with the sign par, -1 for a field odd about the surface and
+ * +1 for one even about it. the mirror of point k of a field offset
+ * sh1 is -k - 2 sh1; a point that is its own mirror (node 0) keeps
+ * its weight when the field is even and takes 0 when it is odd. a
+ * folded stencil covers points 0 .. npts - 1, so needs m1 >= npts.
+ * par = 0 is wave_stencil_make */
+int  wave_stencil_make_fold(wave_stencil *s, int npt, const double *xi1,
+                            const double *xi2, double sh1, double sh2,
+                            int n1, int m1, int m2, int hw, int npts, int par);
 void wave_stencil_free(wave_stencil *s);
 
 /* a table laid out by node, for a backend that gives every node one

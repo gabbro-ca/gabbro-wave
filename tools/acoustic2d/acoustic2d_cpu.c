@@ -44,8 +44,8 @@ static void state_free(state *s)
 static int state_alloc(const acoustic2d_plan *p, state *s)
 {
     const size_t nfld = acoustic2d_field_size(p);
-    const size_t nlay = (size_t)acoustic2d_layer_count(p);
-    const size_t nxl  = nlay * (size_t)p->nz + 1, nzl = nlay * (size_t)p->nx + 1;
+    const size_t nxl  = (size_t)acoustic2d_layer_nx(p) * (size_t)p->nz + 1;
+    const size_t nzl  = (size_t)acoustic2d_layer_nz(p) * (size_t)p->nx + 1;
 
     memset(s, 0, sizeof *s);
     s->p      = calloc(nfld, sizeof *s->p);
@@ -189,13 +189,13 @@ static void step_p(const acoustic2d_plan *p, state *s)
 static void layer_v(const acoustic2d_plan *p, state *s)
 {
     const int       nx = p->nx, nz = p->nz, hw = p->hw;
-    const int       nl = acoustic2d_layer_count(p);
+    const int       nlx = acoustic2d_layer_nx(p), nlz = acoustic2d_layer_nz(p);
     const ptrdiff_t sz = (ptrdiff_t)nz + 2 * hw;
     wave_real      *acc = s->acc;
     int             c, ix, iz;
 
-    for (c = 0; c < nl; c++) {
-        ix = acoustic2d_layer_index(p, c, nx);
+    for (c = 0; c < nlx; c++) {
+        ix = acoustic2d_layer_ix(p, c);
         if (ix < nx - 1 && p->xah[ix] != 0.0f) {
             const ptrdiff_t  at   = (ix + hw) * sz + hw;
             const wave_real *b    = p->bxdt + at;
@@ -214,11 +214,11 @@ static void layer_v(const acoustic2d_plan *p, state *s)
         const ptrdiff_t  at  = (ix + hw) * sz + hw;
         const wave_real *col = s->p + at;
         const wave_real *b   = p->bzdt + at;
-        wave_real       *psi = s->psi_pz + (size_t)ix * (size_t)nl;
+        wave_real       *psi = s->psi_pz + (size_t)ix * (size_t)nlz;
         wave_real       *v   = s->vz + at;
 
-        for (c = 0; c < nl; c++) {
-            iz = acoustic2d_layer_index(p, c, nz);
+        for (c = 0; c < nlz; c++) {
+            iz = acoustic2d_layer_iz(p, c);
             if (iz < nz - 1 && p->zah[iz] != 0.0f) {
                 psi[c] = p->zbh[iz] * psi[c] + p->zah[iz] * pt_dz_fwd(p, col, iz);
                 v[iz] -= b[iz] * psi[c];
@@ -230,13 +230,13 @@ static void layer_v(const acoustic2d_plan *p, state *s)
 static void layer_p(const acoustic2d_plan *p, state *s)
 {
     const int       nx = p->nx, nz = p->nz, hw = p->hw;
-    const int       nl = acoustic2d_layer_count(p);
+    const int       nlx = acoustic2d_layer_nx(p), nlz = acoustic2d_layer_nz(p);
     const ptrdiff_t sz = (ptrdiff_t)nz + 2 * hw;
     wave_real      *acc = s->acc;
     int             c, ix, iz;
 
-    for (c = 0; c < nl; c++) {
-        ix = acoustic2d_layer_index(p, c, nx);
+    for (c = 0; c < nlx; c++) {
+        ix = acoustic2d_layer_ix(p, c);
         if (p->xan[ix] != 0.0f) {
             const ptrdiff_t  at   = (ix + hw) * sz + hw;
             const wave_real *k    = p->kdt + at;
@@ -255,16 +255,49 @@ static void layer_p(const acoustic2d_plan *p, state *s)
         const ptrdiff_t  at  = (ix + hw) * sz + hw;
         const wave_real *col = s->vz + at;
         const wave_real *k   = p->kdt + at;
-        wave_real       *psi = s->psi_vz + (size_t)ix * (size_t)nl;
+        wave_real       *psi = s->psi_vz + (size_t)ix * (size_t)nlz;
         wave_real       *f   = s->p + at;
 
-        for (c = 0; c < nl; c++) {
-            iz = acoustic2d_layer_index(p, c, nz);
+        for (c = 0; c < nlz; c++) {
+            iz = acoustic2d_layer_iz(p, c);
             if (p->zan[iz] != 0.0f) {
                 psi[c] = p->zbn[iz] * psi[c] + p->zan[iz] * pt_dz_bwd(p, col, iz);
                 f[iz] -= k[iz] * psi[c];
             }
         }
+    }
+}
+
+/* ---- the free surface's images (spec sect. 5) ---------------------
+ * row 0 is the surface. before the velocity half step the pressure
+ * there is zero and above it is its odd image; before the pressure
+ * half step vz above it is its even image. the half steps then run
+ * at full order on every row */
+
+static void images_p(const acoustic2d_plan *p, state *s)
+{
+    const int       nx = p->nx, hw = p->hw;
+    const ptrdiff_t sz = (ptrdiff_t)p->nz + 2 * hw;
+    int             ix, k;
+
+    for (ix = 0; ix < nx; ix++) {
+        wave_real *col = s->p + (ix + hw) * sz + hw;
+
+        col[0] = 0.0f;
+        for (k = 1; k <= hw; k++) col[-k] = -col[k];
+    }
+}
+
+static void images_v(const acoustic2d_plan *p, state *s)
+{
+    const int       nx = p->nx, hw = p->hw;
+    const ptrdiff_t sz = (ptrdiff_t)p->nz + 2 * hw;
+    int             ix, k;
+
+    for (ix = 0; ix < nx; ix++) {
+        wave_real *col = s->vz + (ix + hw) * sz + hw;
+
+        for (k = 1; k <= hw; k++) col[-k] = col[k - 1];
     }
 }
 
@@ -320,8 +353,10 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
     for (n = 0; n < p->nt; n++) {
         if (n % p->jt == 0) sample(p, &s, n / p->jt, out);
         if (n == p->nt - 1) break;
+        if (p->free) images_p(p, &s);
         step_v(p, &s);
         layer_v(p, &s);
+        if (p->free) images_v(p, &s);
         step_p(p, &s);
         layer_p(p, &s);
         inject(p, &s, n);
