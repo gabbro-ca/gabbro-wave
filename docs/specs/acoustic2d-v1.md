@@ -18,7 +18,9 @@ its code: the free surface, `free=`, in sect. 1, 2, 4, 5, 6, 7, 8
 written, by the maintainer's ruling of 2026-12-21. Amended 2026-12-21 11:13 MST, before its
 code: receivers of particle velocity, `comp=`, and the force sources
 that are their counterparts, `source=`, in sect. 1, 2, 3, 4, 6, 7, 8
-(gate W11), 9, 10, 11 and 12.* It governs the tool
+(gate W11), 9, 10, 11 and 12. Amended 2026-12-21 11:34 MST, before its code: wavefield
+snapshots, `snapout=`, in sect. 7, 8 (gate W12), 9, 10, 11, 12 and
+13.* It governs the tool
 `acoustic2d`, item 1 of phase 11's order of work (the core's ADR
 0070), and its CUDA backend, item 2 (sect. 10). The engine is the one
 the core's ADR 0079 builds full-waveform inversion on, and sect. 9
@@ -471,6 +473,43 @@ under `verbose=y`; nothing when stderr is redirected. `verbose=y` also
 prints the setup in one line: the padded grid, the time step against
 its limit, $f_{\mathrm{peak}}$ and $f_{\max}$, and the velocity range.
 
+**Wavefield snapshots.** *Added 2026-12-21 11:34 MST.* `snapout=` names a second
+output, which holds one component of the wavefield, `snapcomp=` (`p`,
+the default, `vx` or `vz`), on the model's own points of that
+component's grid every `jsnap=`-th step (by default `jt=`'s):
+
+- axis 1, depth: the component's points within the model, $n_z$ for
+  $p$ and $v_x$, $n_z - 1$ for $v_z$, from $o_1$, or $o_1 + \Delta z/2$
+  for $v_z$; axis 2, $x$, the same with $v_x$ on the half points;
+  axis 3, time: $\lfloor (n_t-1)/j_{\rm snap} \rfloor + 1$ snapshots at
+  $j_{\rm snap}\,\Delta t$ from the wavelet's `o1`. The header key
+  `acoustic2d_snapcomp` names the component.
+- **A snapshot's sample at a point is the sample a receiver at that
+  point would record at that time**, to the bit: $p^n$, or a
+  velocity's mean of its two half levels (sect. 3), each taken in
+  double as the receiver's sum takes it. The absorbing layer is not
+  in the file.
+- Memory: one snapshot of the component in single precision, and for
+  a velocity the level before $t_n$ in double, on the host (and on
+  the card, with `device=cuda`); they are in the need checked against
+  `mem=`. Each snapshot is written as it is taken, so the file's size
+  on disk, $4\,n_1 n_2 n_3$ bytes, is not held in memory: `verbose=y`
+  states it, with the memory need.
+
+**Checkpoints, not in this item.** An adjoint run reads the forward
+field backward in time. The snapshots above store it all, at $n_t$
+fields; a long run cannot. The scheme is a fixed linear recursion on
+the state of sect. 9 (three fields and the layer's memory variables),
+so the forward field can be recomputed from saved states: with $s$
+saved states and the binomial schedule of Griewank and Walther (2000)
+the number of forward steps recomputed grows like $\log n_t$ per step
+for $s$ of order $\log n_t$, and Symes (2007) gives the same schedule
+for reverse time migration. Saving only the outermost $M$ rows and
+columns at every step and running the recursion backward is the other
+known route; the absorbing layer is not reversible, so it saves the
+layer's state too. Both need the state to be saved and restored
+whole, which sect. 9's layout allows, and neither is built here.
+
 ## 8. Verification: the gates
 
 Each is a test in `tests/test_acoustic2d.py`, run by `make test`, with
@@ -670,6 +709,20 @@ each when the gate first passes.
   sect. 10's benchmark the defaults write the bytes of the build before
   `free=` on both backends, the card in 0.75 s.*
 
+- **W12, wavefield snapshots** (`snapout=`, sect. 7). *Added 2026-12-21 11:34 MST,
+  before their code.* For each component, a run with receivers on
+  points of that component's grid (between, at and near the layer's
+  edge, and under a free surface just under it) and `snapout=`: each
+  receiver's trace is, sample for sample and **to the bit**, the
+  snapshot's samples at its point, with `jsnap=` and `jt=` equal; a
+  `jsnap=` that is not `jt=` takes every `jsnap=`-th of the full
+  trace's samples, bit for bit; the file's axes are the ones stated;
+  the gather of a run with `snapout=` is the bytes of the same run
+  without it; a run whose snapshot buffers pass `mem=` is refused with
+  the need, as is a `snapcomp=` the tool does not have, or a
+  `jsnap=` under 1. On the card, W9: the cpu and the card write the
+  same snapshot bytes with `flush=n`.
+
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 
 ## 9. The adjoint, later
@@ -806,6 +859,11 @@ the movement of memory. The cpu backend is the reference.
   stencil, in double, before the velocity half step, and the second
   writes the mean of that and the new sum, in double, then rounds it
   to single, as the cpu does.
+- **Snapshots.** *Added 2026-12-21 11:34 MST.* One kernel per snapshot packs the
+  model's points of the component into a buffer on the card, the
+  mean of two half levels taken there in double; the buffer comes to
+  the host and is written, so the card holds one snapshot and, for a
+  velocity, one level in double.
 - **A card counts only when the build runs on it.** The probe asks
   the runtime for every kernel's image on device 0; a card of an
   architecture left out of `CUDA_ARCH` is named with the remedy, not
@@ -880,6 +938,8 @@ measure of ADR 0070's exit is for the 3-D kernels and an A100.
 | `free=n` by default | reproducibility: every call written before `free=` existed writes the same bytes |
 | A velocity sample is the mean of the two half levels around its time | documentation: every component is on the time axis the output states, and $p$ and $v_z$ of one file sum sample by sample, which a record half a step off would silently break |
 | A force enters with its own sample $n$, unaveraged | correct computation: the velocity step is centred on $t_n$; the price is that reciprocity with a volume source carries a stated three-sample mean, which W11 holds to rounding |
+| A snapshot sample is the receiver's sample at that point | reproducibility and documentation: one definition, which W12 holds to the bit, and the snapshot and the gather of one run can be compared without interpolation |
+| Snapshots written as they are taken, one component per file | fast where it matters: memory is one snapshot whatever $n_t$; and the components lie on different grids, so one file each keeps every axis exact |
 | `comp=` a list and `source=volume\|fx\|fz` | interoperability: the elastic tool's names for the same things (`fx`, `fz`, `vx`, `vz`, the `Component` axis, the header key), and one call for a dual-sensor record |
 | Sources and receivers near the surface by the folded stencil, not one moved down | correct computation: the fold is the method of images on the stencil, of the scheme's order, and keeps sampling the transpose of injection |
 | A point on the surface is a stderr line, not a refusal | the standing preference for a line over a refusal: the zeros it gives are the right answer |
@@ -887,10 +947,11 @@ measure of ADR 0070's exit is for the 3-D kernels and an A100.
 
 ## 12. What v1 does not do
 
-Wavefield snapshots; 3-D (item 4); topography (item 5);
-attenuation; a free surface anywhere but the model's top. (*Velocity
-receivers and force sources were on this list until 2026-12-21 11:13 MST: sect. 3
-and 4.*) The elastic tool with its free surface is item
+Checkpoints for long runs (sect. 7 says what they would be); 3-D
+(item 4); topography (item 5); attenuation; a free surface anywhere
+but the model's top. (*Velocity receivers and force sources were on
+this list until 2026-12-21 11:13 MST: sect. 3 and 4; wavefield snapshots until
+2026-12-21 11:34 MST: sect. 7.*) The elastic tool with its free surface is item
 3 and has its own spec. (*A free surface for the acoustic tool was
 on this list until 2026-12-21 10:59 MST: sect. 5.*)
 
@@ -912,6 +973,9 @@ Each journal article was checked against its DOI (Crossref,
 - Fornberg, B., 1988, Generation of finite difference formulas on
   arbitrarily spaced grids: Mathematics of Computation, 51, 699-706,
   doi:10.1090/S0025-5718-1988-0935077-0.
+- Griewank, A., and Walther, A., 2000, Algorithm 799: revolve: ACM
+  Transactions on Mathematical Software, 26, 19-45,
+  doi:10.1145/347837.347846. (*Checked against Crossref 2026-12-21 11:34 MST.*)
 - Hicks, G. J., 2002, Arbitrary source and receiver positioning in
   finite-difference schemes using Kaiser windowed sinc functions:
   Geophysics, 67, 156-166, doi:10.1190/1.1451454.
@@ -936,6 +1000,9 @@ Each journal article was checked against its DOI (Crossref,
   efficient FDTD implementation of the CFS-PML for arbitrary media:
   Microwave and Optical Technology Letters, 27, 334-339,
   doi:10.1002/1098-2760(20001205)27:5<334::AID-MOP14>3.0.CO;2-A.
+- Symes, W. W., 2007, Reverse time migration with optimal
+  checkpointing: Geophysics, 72, SM213-SM221, doi:10.1190/1.2742686.
+  (*Checked against Crossref 2026-12-21 11:34 MST.*)
 - Virieux, J., 1984, SH-wave propagation in heterogeneous media:
   Velocity-stress finite-difference method: Geophysics, 49, 1933-1942,
   doi:10.1190/1.1441605.

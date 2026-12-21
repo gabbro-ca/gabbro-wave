@@ -15,7 +15,8 @@ made.* *Amended 2026-12-20 09:16 MST: the CUDA backend, sect. 12, with its
 agreement gate E9.* *Amended 2026-12-20 10:40 MST: sect. 12, what a kernel is
 handed, measured.* *Amended 2026-12-21 11:24 MST, before its code: receivers of
 pressure and of the three stresses, in sect. 1, 2, 3, 4, 5, 7, 8
-(gate E10), 9, 10 and 12.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
+(gate E10), 9, 10 and 12. Amended 2026-12-21 11:34 MST, before its code: wavefield
+snapshots, in sect. 7, 8 (gate E11), 9, 10 and 12.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
 by section for everything the two tools share, and says only what
 differs.
 
@@ -298,6 +299,20 @@ naming one twice; an explosion, or a receiver of $p$, $\sigma_{xx}$ or
 $\sigma_{zz}$ (*since 2026-12-21 11:24 MST*), above the first row of the grid under a
 free surface (sect. 5).
 
+**Wavefield snapshots.** *Added 2026-12-21 11:34 MST.* As the acoustic tool's
+(its sect. 7): `snapout=`, `jsnap=` (by default `jt=`'s), and
+`snapcomp=` one of `vx`, `vz` (the default), `p`, `sxx`, `szz` and
+`sxz`, each on its own grid's points within the model: $v_x$ and
+$\sigma_{xz}$ on the half points along $x$, $v_z$ and $\sigma_{xz}$
+along $z$. A sample is what a receiver at that point records at that
+time, to the bit: a velocity at its own level, a stress or $p$ as the
+mean of its two half levels. Under a free surface the snapshots of
+$p$, $\sigma_{xx}$ and $\sigma_{zz}$ start on the first row under it,
+where their receivers start (sect. 5). The header key is
+`elastic2d_snapcomp`; the memory is one snapshot, and the level
+before $t_n$ in double for a stress or $p$; checkpoints are not
+built, as the acoustic spec's sect. 7 says.
+
 ## 8. Verification: the gates
 
 Each is a test in `tests/test_elastic2d.py`, run by `make test`, with
@@ -458,6 +473,13 @@ passes.
   $B$ on the free surface) of the peak, and the same bytes under
   `flush=n`.*
 
+- **E11, wavefield snapshots**, the acoustic W12 for each of the six
+  components, with and without the free surface. *Added 2026-12-21 11:34 MST,
+  before their code.* Gate: each receiver's trace on a grid point is
+  the snapshot's samples there, **to the bit**; the axes; the gather
+  unchanged by `snapout=`; the refusals; and on the card, E9: the
+  same snapshot bytes as the cpu with `flush=n`.
+
 ## 9. The choices, and the rule that decided each
 
 | choice | decided by |
@@ -473,6 +495,7 @@ passes.
 | $p = -\tfrac12(\sigma_{xx} + \sigma_{zz})$ | interoperability and correct computation: it is the acoustic tool's $p$ in a fluid, and the receiver whose source is the explosion (*2026-12-21 11:24 MST*) |
 | A stress sample is the mean of its two half levels | documentation: every component of a file is on its time axis, as the acoustic tool's velocities are |
 | $p$, $\sigma_{xx}$, $\sigma_{zz}$ under a free surface read with the explosion's table, refused above the first row | correct computation: the transpose of the explosion, which E8 measured better than a table reaching the surface row |
+| Snapshots of $p$, $\sigma_{xx}$, $\sigma_{zz}$ start under a free surface's first row | documentation: a snapshot sample is defined as a receiver's, and no receiver of these is above that row (*2026-12-21 11:34 MST*) |
 | `comp=` a list, `both` kept | interoperability with the acoustic tool's `comp=`; reproducibility, since every call written before the list writes the same bytes |
 
 ## 10. What v1 does not do
@@ -481,8 +504,8 @@ passes.
 pressure receivers were on it until 2026-12-21 11:24 MST: sect. 1 and 5.*)
 Moment-tensor sources other than the explosion, and an explosion on the free surface
 itself; a fluid layer;
-attenuation; anisotropy; snapshots; 3-D (item 4); topography (item
-5).
+attenuation; anisotropy; checkpoints for long runs; 3-D (item 4);
+topography (item 5). (*Snapshots were on this list until 2026-12-21 11:34 MST: sect. 7.*)
 
 ## 11. Sources
 
@@ -549,6 +572,8 @@ multiply-add on either side, a card counted only when the build
 holds a kernel image for it, and a run larger than the card's free
 memory refused with both numbers. What is this tool's own:
 
+- **Snapshots** (*added 2026-12-21 11:34 MST*): the acoustic tool's packing kernel,
+  for one field, or two for $p$.
 - **Stress and pressure receivers** (*added 2026-12-21 11:24 MST*): one sampling
   kernel reads one field, or two for $p$, in two passes around the
   stress half step, the first keeping the level before $t_n$ in double,
