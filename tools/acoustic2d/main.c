@@ -34,13 +34,36 @@
 #define FMAX_FRAC  0.01     /* f_max: the spectrum at 1 percent of its peak */
 #define REST_FRAC  1e-3     /* a first sample past this is not at rest */
 
+/* the files a build writes: float, or double from the double build,
+ * which then writes its gathers and snapshots as it computed them
+ * (spec sect. 3) */
+#ifdef WAVE_DOUBLE
+#define WAVE_WRITE  gb_write_doubles
+#define WAVE_FORMAT GB_NATIVE_DOUBLE
+#else
+#define WAVE_WRITE  gb_write_floats
+#define WAVE_FORMAT GB_NATIVE_FLOAT
+#endif
+
+/* the double build says so in every file it writes (spec sect. 3) */
+static int real_key(gb_file *f, gb_error *e)
+{
+#ifdef WAVE_DOUBLE
+    return gb_put_string(f, "acoustic2d_real", "double", e);
+#else
+    (void)f;
+    (void)e;
+    return 0;
+#endif
+}
+
 /* a snapshot written as it is taken (spec sect. 7) */
-static int snap_put(void *ctx, const float *buf, size_t n)
+static int snap_put(void *ctx, const wave_real *buf, size_t n)
 {
     gb_error e;
 
     gb_error_clear(&e);
-    return gb_write_floats((gb_file *)ctx, buf, n, &e) < 0 ? -1 : 0;
+    return WAVE_WRITE((gb_file *)ctx, buf, n, &e) < 0 ? -1 : 0;
 }
 
 static int fail_msg(const char *msg)
@@ -141,7 +164,8 @@ int gb_tool_acoustic2d(int argc, char **argv)
     acoustic2d_plan p;
     wave_grid       gd;
     gb_axis         ax;
-    float          *wav = NULL, *vel = NULL, *den = NULL, *gather = NULL;
+    float          *wav = NULL, *vel = NULL, *den = NULL;
+    wave_real      *gather = NULL;
     double         *sxz = NULL, *rxz = NULL;
     const char     *vpath, *dpath, *spath, *rpath, *src, *comp;
     double          fpeak = 0.0, fmax = 0.0, wmax = 0.0, o1, kh, eps;
@@ -481,8 +505,9 @@ int gb_tool_acoustic2d(int argc, char **argv)
         ax.n = j.ncomp; ax.label = "Component";
         if (gb_axis_set(out, 3, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
     }
-    if (gb_format_set(out, GB_NATIVE_FLOAT, &e) != 0 ||
-        gb_put_string(out, "acoustic2d_comp", names, &e) != 0) {
+    if (gb_format_set(out, WAVE_FORMAT, &e) != 0 ||
+        gb_put_string(out, "acoustic2d_comp", names, &e) != 0 ||
+        real_key(out, &e) != 0) {
         rc = gbcli_fail(PROG, &e);
         goto done;
     }
@@ -508,8 +533,9 @@ int gb_tool_acoustic2d(int argc, char **argv)
             gbcli_stamp(sf, gb_tool_find(PROG), &a, 1, &e) != 0 ||
             gb_axis_set(sf, 1, az, &e) != 0 || gb_axis_set(sf, 2, axx, &e) != 0 ||
             gb_axis_set(sf, 3, at, &e) != 0 ||
-            gb_format_set(sf, GB_NATIVE_FLOAT, &e) != 0 ||
-            gb_put_string(sf, "acoustic2d_snapcomp", snapcomp, &e) != 0) {
+            gb_format_set(sf, WAVE_FORMAT, &e) != 0 ||
+            gb_put_string(sf, "acoustic2d_snapcomp", snapcomp, &e) != 0 ||
+            real_key(sf, &e) != 0) {
             rc = gbcli_fail(PROG, &e);
             goto done;
         }
@@ -528,7 +554,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
         rc = fail_msg(msg);
         goto done;
     }
-    if (gb_write_floats(out, gather, (size_t)j.ncomp * (size_t)j.nrec * (size_t)nto, &e) < 0) {
+    if (WAVE_WRITE(out, gather, (size_t)j.ncomp * (size_t)j.nrec * (size_t)nto, &e) < 0) {
         rc = gbcli_fail(PROG, &e);
         goto done;
     }

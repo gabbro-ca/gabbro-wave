@@ -141,8 +141,9 @@ $\Delta t\,J\,\dot M^n$ from $\sigma_{xx}$ and $\sigma_{zz}$ with the
 wavelet's own sample $n$, the middle of that step, and nothing is
 averaged.
 Precision, `flush=` and the double-precision build (`make
-WAVE_DOUBLE=1`, the cpu backend only, its files saying
-`elastic2d_real="double"`) are the acoustic spec's sect. 3.
+WAVE_DOUBLE=1`, the cpu backend only, its gathers and snapshots
+written in double and saying `elastic2d_real="double"`) are the
+acoustic spec's sect. 3.
 
 **The stresses at the output's times.** *Added 2026-12-21 11:24 MST.* The stresses
 are at the half levels, so sample $n$ of a stress or of $p$ is the
@@ -497,6 +498,8 @@ passes.
   fixture (Lamb's problem, both components) and E8's whole space, the
   double gather agrees with the single one to **$10^{-4}$** of its peak,
   E4's gate; the header says `elastic2d_real="double"`.
+  *Measured 2026-12-21 11:49 MST on the cpu (an arm64 mac, clang 21): E1's fixture
+  $1.4\times10^{-6}$, E8's whole space $3.0\times10^{-6}$.*
 
 ## 9. The choices, and the rule that decided each
 

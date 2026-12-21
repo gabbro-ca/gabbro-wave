@@ -28,8 +28,14 @@ extern "C" {
 
 enum { WAVEFD_ORDER_MAX = 16, WAVEFD_HW_MAX = 8 };
 
-/* the field type of the time loops (spec sect. 3, precision) */
+/* the field type of the time loops (spec sect. 3, precision): single,
+ * or double in the cpu build make WAVE_DOUBLE=1 makes, whose gathers
+ * and snapshots are then written in double too */
+#ifdef WAVE_DOUBLE
+typedef double wave_real;
+#else
 typedef float wave_real;
+#endif
 
 /* the taylor weights c_1..c_M of a staggered first derivative of
  * order 2M (spec sect. 3) into c[0..M-1]; returns M, or -1 when
@@ -121,7 +127,7 @@ int  wave_stencil_by_node(const wave_stencil *s, int64_t **node, int **ptr,
  * receiver on that point records: the field's value, -1/2 of the sum
  * of two fields for p (two), or the mean of two half levels (mean),
  * each in double as a receiver's sum takes it */
-typedef int (*wave_snap_put)(void *ctx, const float *buf, size_t n);
+typedef int (*wave_snap_put)(void *ctx, const wave_real *buf, size_t n);
 
 typedef struct {
     int           n1, n2;       /* points of one snapshot */
@@ -130,7 +136,7 @@ typedef struct {
     int           comp;         /* the tool's component */
     int           mean;         /* the mean of two half levels */
     int           two;          /* p: -1/2 of the sum of two fields */
-    float        *buf;          /* [n2][n1], one snapshot */
+    wave_real    *buf;          /* [n2][n1], one snapshot, as the file holds it */
     double       *prev;         /* [n2][n1], the level before, when mean */
     wave_snap_put put;
     void         *ctx;

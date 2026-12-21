@@ -114,8 +114,8 @@ static double padded(const float *m, const wave_grid *g, int npml, int ptop,
  * lo cells of layer before the model (npml, or 0 under a free
  * surface) and npml after it */
 static void profiles(const acoustic2d_plan *p, int n, int lo_cells, double h,
-                     double pmlr, double fpeak, float *bn, float *an, float *bh,
-                     float *ah)
+                     double pmlr, double fpeak, wave_real *bn, wave_real *an, wave_real *bh,
+                     wave_real *ah)
 {
     const double len  = (double)p->npml * h;
     const double d0   = p->npml > 0 ? wavefd_cpml_d0(p->cmax, len, pmlr) : 0.0;
@@ -132,11 +132,11 @@ static void profiles(const acoustic2d_plan *p, int n, int lo_cells, double h,
         zn = xn < lo ? lo - xn : (xn > hi ? xn - hi : 0.0);
         zh = xh < lo ? lo - xh : (xh > hi ? xh - hi : 0.0);
         wavefd_cpml(zn * inv, d0, amax, p->dt, &b, &a);
-        bn[i] = (float)b;
-        an[i] = (float)a;
+        bn[i] = (wave_real)b;
+        an[i] = (wave_real)a;
         wavefd_cpml(zh * inv, d0, amax, p->dt, &b, &a);
-        bh[i] = (float)b;
-        ah[i] = (float)a;
+        bh[i] = (wave_real)b;
+        ah[i] = (wave_real)a;
     }
 }
 
@@ -144,7 +144,7 @@ static void profiles(const acoustic2d_plan *p, int n, int lo_cells, double h,
  * the images of the rows under it, the nodes' and the vx points'
  * mirrored about row 0 and the vz points' about the half point above
  * it; with on = 0 zeros */
-static void mirror_top(acoustic2d_plan *p, float on)
+static void mirror_top(acoustic2d_plan *p, wave_real on)
 {
     const int       hw = p->hw;
     const ptrdiff_t sz = (ptrdiff_t)p->nz + 2 * hw;
@@ -261,10 +261,10 @@ int acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
     p->wav      = j->wav;
     p->progress = j->progress;
     p->flush    = j->flush;
-    p->area_inv = (float)(1.0 / (dx * dz));
+    p->area_inv = (wave_real)(1.0 / (dx * dz));
     for (m = 0; m < hw; m++) {
-        p->cx[m] = (float)(p->coef[m] / dx);
-        p->cz[m] = (float)(p->coef[m] / dz);
+        p->cx[m] = (wave_real)(p->coef[m] / dx);
+        p->cz[m] = (wave_real)(p->coef[m] / dz);
     }
 
     sz      = (ptrdiff_t)p->nz + 2 * hw;

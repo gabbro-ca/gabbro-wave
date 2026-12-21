@@ -41,6 +41,11 @@
 ##                                     CUDA_LIBDIR= the runtime's lib
 ##     make agreement                  the cuda build, then the gates
 ##                                     with W9, the cpu/gpu agreement gate
+##     make WAVE_DOUBLE=1              the cpu backend in double precision
+##                                     (default BUILD=build-double), for
+##                                     gradient checks; not with the card
+##     make double                     that build, then W13 and E12 against
+##                                     it, which make test also runs
 ##     make clean
 
 CC     ?= cc
@@ -71,10 +76,21 @@ endif
 GB_WITH_CUDA ?=
 NVCC         ?= nvcc
 CUDA_ARCH    ?= 70 75 80
+## the double build (spec sect. 3): the time loops' one type, wave_real,
+## in double, for the cpu backend alone; the card's kernels are single.
+WAVE_DOUBLE  ?=
+ifeq ($(WAVE_DOUBLE)$(GB_WITH_CUDA),11)
+$(error WAVE_DOUBLE=1 is the cpu backend's alone: the cuda kernels are single precision; build them apart, with GB_WITH_CUDA=1 and no WAVE_DOUBLE)
+endif
 ifeq ($(GB_WITH_CUDA),1)
 BUILD ?= build-cuda
+else ifeq ($(WAVE_DOUBLE),1)
+BUILD ?= build-double
 else
 BUILD ?= build
+endif
+ifeq ($(WAVE_DOUBLE),1)
+CPPFLAGS += -DWAVE_DOUBLE
 endif
 
 WARN  = -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes
@@ -166,7 +182,7 @@ OWN_OBJ  = $(OWN_SRC:%.c=$(BUILD)/%.o) $(CU_SRC:%.cu=$(BUILD)/%.o)
 BIN  = $(BUILD)/$(CLI_PREFIX)wave
 LINK = $(TOOL_NAMES:%=$(BUILD)/$(CLI_PREFIX)%)
 
-.PHONY: all gen check core-pin test agreement core-tools examples clean
+.PHONY: all gen check core-pin test double agreement core-tools examples clean
 
 all: $(BIN) $(LINK)
 
@@ -247,6 +263,17 @@ test: all core-tools
 	         "the gates run against it anyway (make core-pin says why)" >&2
 	@$(PYTHON) -B tests/test_acoustic2d.py --build $(BUILD) --core $(CORE)
 	@$(PYTHON) -B tests/test_elastic2d.py --build $(BUILD) --core $(CORE)
+	@$(MAKE) -s CORE=$(CORE) BUILD=$(BUILD) double
+
+## W13 and E12 (acoustic spec sect. 3 and 8): the double build beside the
+## single one, BUILD=, and the gates that compare them. the double
+## build links the core's tools as the single one does, for the
+## wavelets of the tests.
+double: all core-tools
+	@$(MAKE) CORE=$(CORE) WAVE_DOUBLE=1 GB_WITH_CUDA= BUILD=build-double all
+	@$(MAKE) CORE=$(CORE) WAVE_DOUBLE=1 GB_WITH_CUDA= BUILD=build-double core-tools
+	@$(PYTHON) -B tests/test_double.py --single $(BUILD) --double build-double \
+	    --core $(CORE)
 
 ## W9 and E9, the cpu/gpu agreement gates (acoustic spec sect. 10,
 ## elastic spec sect. 12): the cuda build, then the two suites

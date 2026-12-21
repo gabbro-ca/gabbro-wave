@@ -202,9 +202,13 @@ layer's profiles, the weights, the limits) is computed in double.
 `build-double` by default) builds the cpu backend with the fields,
 the coefficient arrays, the difference weights, the layer's profiles
 and the cell area of the time loop in double, the one type
-`wave_real`; the files stay single, and so do the wavelet and the
-Lagrange weights of sources and receivers, which a gradient check
-holds fixed. It is a build option and not a parameter, so the single
+`wave_real`, and writes its gather and its snapshots in double
+(`native_double`), as it computed them; the inputs stay as they are
+read, single, and so do the Lagrange weights of sources and
+receivers, which a gradient check holds fixed. *Restated 2026-12-21 11:49 MST, before
+the code was committed: first written with the files single. A
+gradient checked by finite differences is a difference of two misfits
+of relative size $\delta$, which a single file rounds at $6\times10^{-8}$.* It is a build option and not a parameter, so the single
 build's loop is not slowed by a branch and writes the bytes it wrote.
 It is for gradient checks by finite differences and for convergence
 measured past single precision's floor; the card's backend is single
@@ -755,9 +759,25 @@ each when the gate first passes.
     **$10^{-4}$** of its peak, single precision's rounding (W4's and
     W7's gate), and with the analytic trace to W1's gate.
   - W2's order 8, measured between successive grids of 10, 5 and 2.5
-    m in the double build, lies **within 0.3 of 8**, which single
-    precision could not show (W2's note): its differences between
-    grids reach the single floor first.
+    m in the double build, each gather first through the same low-pass
+    at six times the wavelet's peak frequency, lies **within 0.3 of
+    8**, which single precision could not show (W2's note): its
+    differences between grids reach the single floor first.
+    *Restated 2026-12-21 11:49 MST from what was measured: first written without the
+    low-pass, the slope was 5.98 with the files single and 6.03 with
+    them double. The wavelet is a single file, and its rounding, white
+    and some $6\times10^{-8}$ of its peak, is propagated differently by
+    each grid at the frequencies none of them resolves: the difference
+    between 5 and 2.5 m stopped near $1.5\times10^{-7}$ of the trace,
+    and fell with the time step to $7\times10^{-8}$ at a quarter of it.
+    Through the low-pass it is $4.2\times10^{-8}$. The filter takes
+    nothing of the signal: the difference between 10 and 5 m is the
+    same with it and without, to four figures.*
+
+  *Measured 2026-12-21 11:49 MST on the cpu (an arm64 mac, clang 21): double against
+  single on W1's fixture $1.0\times10^{-6}$ of the peak, and against
+  the line source $4.9\times10^{-4}$; order 8 in double 7.88, in single
+  under the same measure 5.62.*
   - The header says `acoustic2d_real="double"`, and the single build's
     does not.
 

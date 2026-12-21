@@ -105,7 +105,7 @@ static void col_dx(const elastic2d_plan *p, const wave_real *col, ptrdiff_t sz,
 
 /* a z-difference at one point with the first r weights of w */
 static inline wave_real pt_dz(const wave_real *col, int iz, int fwd,
-                              const float *w, int r)
+                              const wave_real *w, int r)
 {
     wave_real s = 0.0f;
     int       m;
@@ -380,7 +380,7 @@ static void inject_s(const elastic2d_plan *p, state *s, int n)
     if (p->source != ELASTIC2D_EXPLOSION) return;
     for (i = 0; i < st->npt; i++) {
         const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
-        const float    amp = w[n] * p->area_inv;
+        const wave_real amp = w[n] * p->area_inv;
         const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
         const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
 
@@ -405,7 +405,7 @@ static void inject(const elastic2d_plan *p, state *s, int n)
     if (p->source == ELASTIC2D_EXPLOSION) return;
     for (i = 0; i < st->npt; i++) {
         const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
-        const float    amp = 0.5f * (w[n] + w[n + 1]) * p->area_inv;
+        const wave_real amp = 0.5f * (w[n] + w[n + 1]) * p->area_inv;
         const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
         const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
 
@@ -427,19 +427,19 @@ static double stencil_sum(const wave_stencil *st, int i, const wave_real *f)
 
 /* sample io of every receiver of one component: R v */
 static void sample(const wave_stencil *st, const wave_real *v, int nto, int io,
-                   float *out)
+                   wave_real *out)
 {
     int i;
 
     for (i = 0; i < st->npt; i++)
-        out[(size_t)i * (size_t)nto + (size_t)io] = (float)stencil_sum(st, i, v);
+        out[(size_t)i * (size_t)nto + (size_t)io] = (wave_real)stencil_sum(st, i, v);
 }
 
 /* a stress or p at one half level (spec sect. 3): pass 0 keeps the
  * level before t_n in prev, pass 1 writes the mean of that and the
  * level after it. p is -1/2 of the two normal stresses' sums */
 static void sample_s(const elastic2d_plan *p, const state *s, int comp, int pass,
-                     double *prev, int io, float *out)
+                     double *prev, int io, wave_real *out)
 {
     const wave_stencil *st = comp == ELASTIC2D_SXZ ? &p->rsh : &p->rnd;
     int                 i;
@@ -452,7 +452,7 @@ static void sample_s(const elastic2d_plan *p, const state *s, int comp, int pass
         else if (comp == ELASTIC2D_SXZ) v = stencil_sum(st, i, s->sxz);
         else v = -0.5 * (stencil_sum(st, i, s->sxx) + stencil_sum(st, i, s->szz));
         if (pass == 0) prev[i] = v;
-        else out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)(0.5 * (prev[i] + v));
+        else out[(size_t)i * (size_t)p->nto + (size_t)io] = (wave_real)(0.5 * (prev[i] + v));
     }
 }
 
@@ -466,7 +466,7 @@ static const wave_real *snap_field(const state *s, int comp)
 
 /* ---- the driver (spec sect. 3) -------------------------------------- */
 
-int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
+int elastic2d_cpu_run(const elastic2d_plan *p, wave_real *out, char *msg,
                       size_t msgn)
 {
     const size_t one = (size_t)p->nrec * (size_t)p->nto;
