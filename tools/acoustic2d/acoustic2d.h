@@ -28,6 +28,10 @@
 extern "C" {
 #endif
 
+enum { ACOUSTIC2D_VOLUME = 0, ACOUSTIC2D_FX = 1, ACOUSTIC2D_FZ = 2 };  /* source= */
+enum { ACOUSTIC2D_P = 0, ACOUSTIC2D_VX = 1, ACOUSTIC2D_VZ = 2 };      /* comp= */
+enum { ACOUSTIC2D_NCOMP_MAX = 3 };
+
 /* what a run is asked for, as the command line gives it */
 typedef struct {
     wave_grid     grid;     /* the model's grid */
@@ -38,6 +42,9 @@ typedef struct {
     double        pmlr;     /* the layer's reflection coefficient */
     double        fpeak;    /* [Hz] the wavelet's peak frequency */
     int           free;     /* the top is a free surface */
+    int           source;   /* ACOUSTIC2D_VOLUME, _FX or _FZ */
+    int           ncomp;    /* the components written, in comp='s order */
+    int           comp[ACOUSTIC2D_NCOMP_MAX];
     int           nt;       /* steps: the wavelet's samples */
     double        dt;       /* [s] the wavelet's step */
     int           jt;       /* every jt-th sample is written */
@@ -63,6 +70,10 @@ typedef struct {
     int          npml;
     int          ptop;          /* cells of layer above the model: 0 with a free surface */
     int          free;
+    int          source;        /* ACOUSTIC2D_VOLUME, _FX or _FZ */
+    int          ncomp, anyv;   /* the components; anyv: one of them is a velocity */
+    int          nrec;          /* receivers, the same for every component */
+    int          comp[ACOUSTIC2D_NCOMP_MAX];
     int          nt, jt, nto;   /* steps, decimation, output samples */
     int          nwtr;
     double       dt;
@@ -75,8 +86,11 @@ typedef struct {
      * (n) and at the half points after them (h): beta then a */
     float       *xbn, *xan, *xbh, *xah;     /* [nx] */
     float       *zbn, *zan, *zbh, *zah;     /* [nz] */
-    wave_stencil src;           /* injection, at the nodes */
-    wave_stencil rec;           /* sampling, at the nodes */
+    wave_stencil src;           /* injection: a volume source at the nodes, a
+                                 * force on the grid of its component */
+    wave_stencil rec;           /* sampling of p, at the nodes, when comp= has it */
+    wave_stencil rvx, rvz;      /* sampling of vx and of vz on their grids, when
+                                 * comp= has them */
     float        area_inv;      /* 1 / (dx dz) */
     const float *wav;           /* [nwtr][nt], borrowed */
     int          progress;
@@ -109,8 +123,8 @@ int  acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
                           char *msg, size_t msgn);
 void acoustic2d_plan_free(acoustic2d_plan *p);
 
-/* the whole run on the cpu: out is [nrec][nto]. 0 on success, else
- * msg says why */
+/* the whole run on the cpu: out is [ncomp][nrec][nto], the
+ * components in comp='s order. 0 on success, else msg says why */
 int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
                        size_t msgn);
 

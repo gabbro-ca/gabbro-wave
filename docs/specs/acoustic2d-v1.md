@@ -652,6 +652,16 @@ each when the gate first passes.
     component writes no axis 3; the header names them.
   - *The card*: W9's agreement on the fixtures of the first two parts.
 
+  *Measured 2026-12-21 11:21 MST on the cpu (an arm64 mac, clang 21): in closed form 0.05
+  percent in the whole space and 0.09 percent under the free surface,
+  $v_z$ on it included; reciprocity across the two kinds and between
+  two forces $2\times10^{-6}$, with $B$ on the surface too. Without
+  the three-sample mean the same two gathers differ by
+  $2.4\times10^{-4}$ of the peak, past the gate: the gate measures
+  the mean. With `source=volume` and `comp=p`, the defaults, the
+  gathers are the bytes of the build before `free=` on the fixtures
+  of W1, W3, W4 and W9's twelve sources, as for W10.*
+
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 
 ## 9. The adjoint, later

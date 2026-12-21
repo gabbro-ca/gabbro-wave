@@ -63,11 +63,12 @@ int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto, int cuda)
 
     need  = (int64_t)j->grid.n1 * j->grid.n2 * 4 * (has_den ? 2 : 1);     /* vel, den */
     need += (int64_t)j->nwtr * j->nt * 4;                       /* wav */
-    need += (int64_t)j->nrec * nto * 4;                         /* out */
+    need += (int64_t)j->nrec * nto * 4 * j->ncomp;              /* out */
     need += ((int64_t)j->nsrc + j->nrec) * 16;                  /* sxz, rxz */
     need += fld * 4 * 3;                                        /* kdt, bxdt, bzdt */
     need += (nx + nz) * 4 * 4;                                  /* the layer's profiles */
-    need += ((int64_t)j->nsrc + j->nrec) * per * 12;            /* the stencils */
+    need += ((int64_t)j->nsrc + j->nrec * j->ncomp) * per * 12; /* the stencils */
+    need += (int64_t)j->nrec * j->ncomp * 8;                    /* a velocity's half level */
     if (cuda) {
         need += (int64_t)j->nsrc * per * 24;                    /* the injection by node */
     } else {
@@ -189,6 +190,22 @@ static double stability(const acoustic2d_plan *p, double dx, double dz)
     return 2.0 / sqrt(ln < lh ? ln : lh);
 }
 
+/* the table of npt points on the grid of one field (spec sect. 4):
+ * p at the nodes, vx half a cell along x, vz half a cell along z;
+ * under a free surface folded with the field's parity about it */
+static int stencil_on(wave_stencil *s, const acoustic2d_plan *p, int field,
+                      int npt, const double *xi1, const double *xi2)
+{
+    const double sh1 = field == ACOUSTIC2D_VZ ? 0.5 : 0.0;
+    const double sh2 = field == ACOUSTIC2D_VX ? 0.5 : 0.0;
+    const int    m1  = field == ACOUSTIC2D_VZ ? p->nz - 1 : p->nz;
+    const int    m2  = field == ACOUSTIC2D_VX ? p->nx - 1 : p->nx;
+    const int    par = !p->free ? 0 : (field == ACOUSTIC2D_VZ ? 1 : -1);
+
+    return wave_stencil_make_fold(s, npt, xi1, xi2, sh1, sh2, p->nz, m1, m2,
+                                  p->hw, 2 * p->hw, par);
+}
+
 int acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
                          char *msg, size_t msgn)
 {
@@ -209,6 +226,13 @@ int acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
     p->hw       = hw;
     p->npml     = j->npml;
     p->free     = j->free;
+    p->source   = j->source;
+    p->ncomp    = j->ncomp;
+    p->nrec     = j->nrec;
+    for (m = 0; m < j->ncomp; m++) {
+        p->comp[m] = j->comp[m];
+        if (j->comp[m] != ACOUSTIC2D_P) p->anyv = 1;
+    }
     p->ptop     = j->free ? 0 : j->npml;
     p->nx       = g->n2 + 2 * j->npml;
     p->nz       = g->n1 + p->ptop + j->npml;
@@ -297,8 +321,11 @@ int acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
         xi2[m] = (j->sxz[2 * m]     - g->o2) / dx + (double)j->npml;
         xi1[m] = (j->sxz[2 * m + 1] - g->o1) / dz + (double)p->ptop;
     }
-    if (wave_stencil_make_fold(&p->src, j->nsrc, xi1, xi2, 0.0, 0.0, p->nz, p->nz,
-                               p->nx, hw, 2 * hw, p->free ? -1 : 0) != 0) {
+    /* each on its field's grid (spec sect. 4): p and vx odd about a
+     * free surface, vz even */
+    if (stencil_on(&p->src, p, j->source == ACOUSTIC2D_FX ? ACOUSTIC2D_VX :
+                   j->source == ACOUSTIC2D_FZ ? ACOUSTIC2D_VZ : ACOUSTIC2D_P,
+                   j->nsrc, xi1, xi2) != 0) {
         snprintf(msg, msgn, "out of memory");
         goto out;
     }
@@ -306,10 +333,14 @@ int acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,
         xi2[m] = (j->rxz[2 * m]     - g->o2) / dx + (double)j->npml;
         xi1[m] = (j->rxz[2 * m + 1] - g->o1) / dz + (double)p->ptop;
     }
-    if (wave_stencil_make_fold(&p->rec, j->nrec, xi1, xi2, 0.0, 0.0, p->nz, p->nz,
-                               p->nx, hw, 2 * hw, p->free ? -1 : 0) != 0) {
-        snprintf(msg, msgn, "out of memory");
-        goto out;
+    for (m = 0; m < j->ncomp; m++) {
+        wave_stencil *st = j->comp[m] == ACOUSTIC2D_VX ? &p->rvx :
+                           j->comp[m] == ACOUSTIC2D_VZ ? &p->rvz : &p->rec;
+
+        if (stencil_on(st, p, j->comp[m], j->nrec, xi1, xi2) != 0) {
+            snprintf(msg, msgn, "out of memory");
+            goto out;
+        }
     }
     rc = 0;
 out:
@@ -326,5 +357,7 @@ void acoustic2d_plan_free(acoustic2d_plan *p)
     free(p->zbn);  free(p->zan);  free(p->zbh);  free(p->zah);
     wave_stencil_free(&p->src);
     wave_stencil_free(&p->rec);
+    wave_stencil_free(&p->rvx);
+    wave_stencil_free(&p->rvz);
     memset(p, 0, sizeof *p);
 }

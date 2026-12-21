@@ -319,19 +319,62 @@ static void inject(const acoustic2d_plan *p, state *s, int n)
     }
 }
 
+/* v <- v + dt b J F^n: a force along x or z, the wavelet's own
+ * sample n, on the grid of its component (spec sect. 3) */
+static void inject_force(const acoustic2d_plan *p, state *s, int n)
+{
+    const wave_stencil *st  = &p->src;
+    const wave_real    *bdt = p->source == ACOUSTIC2D_FX ? p->bxdt : p->bzdt;
+    wave_real          *v   = p->source == ACOUSTIC2D_FX ? s->vx : s->vz;
+    int                 i, k;
+
+    for (i = 0; i < st->npt; i++) {
+        const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
+        const float    amp = w[n] * p->area_inv;
+        const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
+        const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
+
+        for (k = 0; k < st->per; k++) v[idx[k]] += bdt[idx[k]] * (wgt[k] * amp);
+    }
+}
+
+/* every receiver's sum over its stencil of the field f, in double */
+static double stencil_sum(const wave_stencil *st, int i, const wave_real *f)
+{
+    const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
+    const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
+    double         sum = 0.0;
+    int            k;
+
+    for (k = 0; k < st->per; k++) sum += (double)wgt[k] * (double)f[idx[k]];
+    return sum;
+}
+
 /* sample io of every receiver: R p */
 static void sample(const acoustic2d_plan *p, const state *s, int io, float *out)
 {
     const wave_stencil *st = &p->rec;
-    int                 i, k;
+    int                 i;
+
+    for (i = 0; i < st->npt; i++)
+        out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)stencil_sum(st, i, s->p);
+}
+
+/* a velocity component's two half levels around sample io (spec sect.
+ * 3): the first pass keeps R v^(n-1/2), the second writes the mean of
+ * that and R v^(n+1/2) */
+static void sample_v(const acoustic2d_plan *p, const state *s, int comp, int pass,
+                     double *prev, int io, float *out)
+{
+    const wave_stencil *st = comp == ACOUSTIC2D_VX ? &p->rvx : &p->rvz;
+    const wave_real    *f  = comp == ACOUSTIC2D_VX ? s->vx : s->vz;
+    int                 i;
 
     for (i = 0; i < st->npt; i++) {
-        const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
-        const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
-        double         sum = 0.0;
+        const double sum = stencil_sum(st, i, f);
 
-        for (k = 0; k < st->per; k++) sum += (double)wgt[k] * (double)s->p[idx[k]];
-        out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)sum;
+        if (pass == 0) prev[i] = sum;
+        else out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)(0.5 * (prev[i] + sum));
     }
 }
 
@@ -340,29 +383,56 @@ static void sample(const acoustic2d_plan *p, const state *s, int io, float *out)
 int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
                        size_t msgn)
 {
-    state    s;
-    unsigned mode = 0;
-    int      n;
+    const size_t per_comp = (size_t)p->nto * (size_t)p->nrec;
+    state        s;
+    double      *prev = NULL;
+    unsigned     mode = 0;
+    int          n, c;
 
     if (state_alloc(p, &s) != 0) {
         snprintf(msg, msgn, "out of memory");
         return -1;
     }
+    if (p->anyv) {
+        prev = malloc((size_t)p->ncomp * (size_t)p->nrec * sizeof *prev);
+        if (prev == NULL) {
+            state_free(&s);
+            snprintf(msg, msgn, "out of memory");
+            return -1;
+        }
+    }
     if (p->flush) mode = wavefd_denormals_off();
     wavefd_progress("acoustic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
-        if (n % p->jt == 0) sample(p, &s, n / p->jt, out);
-        if (n == p->nt - 1) break;
+        const int keep = n % p->jt == 0, io = n / p->jt;
+
+        /* p at t_n; a velocity's level before t_n */
+        for (c = 0; keep && c < p->ncomp; c++) {
+            float *oc = out + (size_t)c * per_comp;
+
+            if (p->comp[c] == ACOUSTIC2D_P) sample(p, &s, io, oc);
+            else sample_v(p, &s, p->comp[c], 0, prev + (size_t)c * (size_t)p->nrec, io, oc);
+        }
+        if (n == p->nt - 1 && !p->anyv) break;
         if (p->free) images_p(p, &s);
         step_v(p, &s);
         layer_v(p, &s);
+        if (p->source != ACOUSTIC2D_VOLUME) inject_force(p, &s, n);
+        /* a velocity's level after t_n, and the mean of the two */
+        for (c = 0; keep && p->anyv && c < p->ncomp; c++) {
+            if (p->comp[c] != ACOUSTIC2D_P)
+                sample_v(p, &s, p->comp[c], 1, prev + (size_t)c * (size_t)p->nrec, io,
+                         out + (size_t)c * per_comp);
+        }
+        if (n == p->nt - 1) break;
         if (p->free) images_v(p, &s);
         step_p(p, &s);
         layer_p(p, &s);
-        inject(p, &s, n);
+        if (p->source == ACOUSTIC2D_VOLUME) inject(p, &s, n);
         wavefd_progress("acoustic2d", p->progress, n + 1, p->nt - 1);
     }
     if (p->flush) wavefd_denormals_restore(mode);
+    free(prev);
     state_free(&s);
     return 0;
 }
