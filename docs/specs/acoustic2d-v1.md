@@ -726,6 +726,12 @@ each when the gate first passes.
   is its point's snapshots to the bit, for $p$, $v_x$ and $v_z$, with and
   without the free surface; the need against `mem=` grows by one
   snapshot and its level, $12\,n_1 n_2$ bytes for $v_z$.*
+  *Measured on the card 2026-12-24 00:08 MST on agirard-gpu, as for W10: the card and
+  the cpu write the same snapshot bytes under `flush=n`, for $p$,
+  $v_x$ and $v_z$, with and without the free surface. On sect. 10's
+  benchmark, 100 snapshots of $p$ (`jsnap=20`, 400 MB) cost the card
+  0.45 s (1.19 s against 0.74 s) and the cpu about 0.3 s, and the
+  gather is the bytes of the run without `snapout=`.*
 
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 

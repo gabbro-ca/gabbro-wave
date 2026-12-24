@@ -482,6 +482,12 @@ passes.
   *Measured 2026-12-21 11:42 MST on the cpu (an arm64 mac, clang 21): every receiver
   is its point's snapshots to the bit, for the six components, with
   and without the free surface.*
+  *Measured on the card 2026-12-24 00:08 MST on agirard-gpu, as for E10: the card and
+  the cpu write the same snapshot bytes under `flush=n`, for the six
+  components, with and without the free surface. On the benchmark of
+  the speed note in sect. 12, 100 snapshots of $v_z$ (`jsnap=20`, 400
+  MB) cost the card 0.55 s (1.66 s against 1.10 s) and the cpu about
+  0.3 s, and the gather is the bytes of the run without `snapout=`.*
 
 ## 9. The choices, and the rule that decided each
 
