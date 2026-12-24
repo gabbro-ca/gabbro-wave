@@ -1,6 +1,6 @@
 # 2-D elastic velocity-stress finite differences with a free surface: spec, v1
 
-Updated 2026-12-21 11:29 MST
+Updated 2026-12-24 00:08 MST
 
 **Status: spec, written 2026-12-19 17:29 MST before any code of the
 tool**, per the spec-before-code rule (`CONTRIBUTING.md`). It governs
@@ -450,6 +450,14 @@ passes.
   an explosion with `free=n` read as `vx` under `jt=3`, and one under
   the surface with the defaults.*
 
+  *Measured on the card 2026-12-24 00:08 MST on agirard-gpu (Quadro RTX 4000,
+  CUDA 12.9, gcc 13.3), from fresh clones of the branch and of the
+  core at the pin, built with warnings as errors: E9 on E10's
+  fixtures $2.4\times10^{-6}$ (the stresses), $1.7\times10^{-6}$ (an
+  explosion and a force swapped) and $2.7\times10^{-5}$ (the same with
+  $B$ on the free surface) of the peak, and the same bytes under
+  `flush=n`.*
+
 ## 9. The choices, and the rule that decided each
 
 | choice | decided by |
@@ -604,3 +612,10 @@ machine, with the 32-bit thread numbers and the sleeping wait: the
 card 1.07 s at order 4 and 1.08 s at order 8 against 1.06 s and
 1.07 s before, the same bytes written, and the host's cpu time 0.14
 s against 0.82 s.*
+*Measured 2026-12-24 00:08 MST, same machine, with the stress receivers built, on the
+acoustic spec's benchmark model of that date (P from 2000 to 3500 m/s
+with depth, $\beta = \alpha/1.732$, density 2000, the free surface,
+order 4, 2000 steps): the card 1.10 s against 1.09 s for the build
+before them, the cpu 16.1 s against 15.7 s, and the defaults the same
+bytes from both builds on both backends. Under `flush=n` the card and
+the cpu write the same bytes.*
