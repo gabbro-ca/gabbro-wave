@@ -311,7 +311,7 @@ static void inject(const acoustic2d_plan *p, state *s, int n)
 
     for (i = 0; i < st->npt; i++) {
         const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
-        const float    amp = 0.5f * (w[n] + w[n + 1]) * p->area_inv;
+        const wave_real amp = 0.5f * (w[n] + w[n + 1]) * p->area_inv;
         const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
         const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
 
@@ -330,7 +330,7 @@ static void inject_force(const acoustic2d_plan *p, state *s, int n)
 
     for (i = 0; i < st->npt; i++) {
         const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
-        const float    amp = w[n] * p->area_inv;
+        const wave_real amp = w[n] * p->area_inv;
         const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
         const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
 
@@ -351,20 +351,20 @@ static double stencil_sum(const wave_stencil *st, int i, const wave_real *f)
 }
 
 /* sample io of every receiver: R p */
-static void sample(const acoustic2d_plan *p, const state *s, int io, float *out)
+static void sample(const acoustic2d_plan *p, const state *s, int io, wave_real *out)
 {
     const wave_stencil *st = &p->rec;
     int                 i;
 
     for (i = 0; i < st->npt; i++)
-        out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)stencil_sum(st, i, s->p);
+        out[(size_t)i * (size_t)p->nto + (size_t)io] = (wave_real)stencil_sum(st, i, s->p);
 }
 
 /* a velocity component's two half levels around sample io (spec sect.
  * 3): the first pass keeps R v^(n-1/2), the second writes the mean of
  * that and R v^(n+1/2) */
 static void sample_v(const acoustic2d_plan *p, const state *s, int comp, int pass,
-                     double *prev, int io, float *out)
+                     double *prev, int io, wave_real *out)
 {
     const wave_stencil *st = comp == ACOUSTIC2D_VX ? &p->rvx : &p->rvz;
     const wave_real    *f  = comp == ACOUSTIC2D_VX ? s->vx : s->vz;
@@ -374,13 +374,13 @@ static void sample_v(const acoustic2d_plan *p, const state *s, int comp, int pas
         const double sum = stencil_sum(st, i, f);
 
         if (pass == 0) prev[i] = sum;
-        else out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)(0.5 * (prev[i] + sum));
+        else out[(size_t)i * (size_t)p->nto + (size_t)io] = (wave_real)(0.5 * (prev[i] + sum));
     }
 }
 
 /* ---- the driver (spec sect. 3, time) ------------------------------ */
 
-int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
+int acoustic2d_cpu_run(const acoustic2d_plan *p, wave_real *out, char *msg,
                        size_t msgn)
 {
     const size_t per_comp = (size_t)p->nto * (size_t)p->nrec;
@@ -420,7 +420,7 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
 
         /* p at t_n; a velocity's level before t_n */
         for (c = 0; keep && c < p->ncomp; c++) {
-            float *oc = out + (size_t)c * per_comp;
+            wave_real *oc = out + (size_t)c * per_comp;
 
             if (p->comp[c] == ACOUSTIC2D_P) sample(p, &s, io, oc);
             else sample_v(p, &s, p->comp[c], 0, prev + (size_t)c * (size_t)p->nrec, io, oc);

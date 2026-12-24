@@ -83,11 +83,11 @@ typedef struct {
     int          nt, jt, nto;
     int          nwtr;
     double       dt;
-    float        cx[WAVEFD_HW_MAX];     /* c_m / dx */
-    float        cz[WAVEFD_HW_MAX];     /* c_m / dz */
+    wave_real    cx[WAVEFD_HW_MAX];     /* c_m / dx */
+    wave_real    cz[WAVEFD_HW_MAX];     /* c_m / dz */
     /* the z weights of every lower order, for the rows under a free
      * surface (spec sect. 4): czr[r - 1][m] is c_m / dz of order 2r */
-    float        czr[WAVEFD_HW_MAX][WAVEFD_HW_MAX];
+    wave_real    czr[WAVEFD_HW_MAX][WAVEFD_HW_MAX];
     wave_real   *bxdt;          /* buoyancy dt at (ix + 1/2, iz) */
     wave_real   *bzdt;          /* buoyancy dt at (ix, iz + 1/2) */
     wave_real   *pdt;           /* (lambda + 2 mu) dt at the nodes */
@@ -96,8 +96,8 @@ typedef struct {
     wave_real   *fsdt;          /* [nx] 4 mu (lambda + mu) / (lambda + 2 mu) dt on row 0 */
     /* the layer's recursion per column and per row, at the nodes (n)
      * and at the half points after them (h): beta then a */
-    float       *xbn, *xan, *xbh, *xah;     /* [nx] */
-    float       *zbn, *zan, *zbh, *zah;     /* [nz] */
+    wave_real   *xbn, *xan, *xbh, *xah;     /* [nx] */
+    wave_real   *zbn, *zan, *zbh, *zah;     /* [nz] */
     wave_stencil src;           /* injection, on the grid of the force's component,
                                  * or on the nodes for an explosion */
     wave_stencil rvx, rvz;      /* sampling, on the grids of vx and of vz */
@@ -105,7 +105,7 @@ typedef struct {
                                  * explosion's table under a free surface), and
                                  * of sxz on the shear points; each built only
                                  * when comp= names it */
-    float        area_inv;      /* 1 / (dx dz) */
+    wave_real    area_inv;      /* 1 / (dx dz) */
     const float *wav;           /* [nwtr][nt], borrowed */
     int          progress;
     int          flush;
@@ -144,7 +144,7 @@ void elastic2d_plan_free(elastic2d_plan *p);
 
 /* the whole run on the cpu: out is [ncomp][nrec][nto], in comp='s order.
  * 0 on success, else msg says why */
-int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
+int elastic2d_cpu_run(const elastic2d_plan *p, wave_real *out, char *msg,
                       size_t msgn);
 
 #ifdef GB_WITH_CUDA

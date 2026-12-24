@@ -294,7 +294,7 @@ int wave_snap_take(wave_snap *s, const wave_real *f, const wave_real *f2, int n1
 
             if (s->two) v = -0.5 * (v + (0.0 + (double)f2[at + i1]));
             if (pass == 1) s->prev[t] = v;
-            else s->buf[t] = (float)(pass == 2 ? 0.5 * (s->prev[t] + v) : v);
+            else s->buf[t] = (wave_real)(pass == 2 ? 0.5 * (s->prev[t] + v) : v);
         }
     }
     return pass == 1 ? 0 : s->put(s->ctx, s->buf, (size_t)s->n1 * (size_t)s->n2);

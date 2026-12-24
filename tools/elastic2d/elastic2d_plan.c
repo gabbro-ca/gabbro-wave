@@ -128,7 +128,8 @@ static double padded(const float *m, const wave_grid *g, int npml, int ptop,
 /* the layer's recursion along one axis of n nodes at spacing h, nlo
  * cells of layer at its start and npml at its end */
 static void profiles(const elastic2d_plan *p, int n, int nlo, double h, double pmlr,
-                     double fpeak, float *bn, float *an, float *bh, float *ah)
+                     double fpeak, wave_real *bn, wave_real *an, wave_real *bh,
+                     wave_real *ah)
 {
     const double len  = (double)p->npml * h;
     const double d0   = p->npml > 0 ? wavefd_cpml_d0(p->pmax, len, pmlr) : 0.0;
@@ -143,11 +144,11 @@ static void profiles(const elastic2d_plan *p, int n, int nlo, double h, double p
         zn = xn < lo ? lo - xn : (xn > hi ? xn - hi : 0.0);
         zh = xh < lo ? lo - xh : (xh > hi ? xh - hi : 0.0);
         wavefd_cpml(zn * inv, d0, amax, p->dt, &b, &a);
-        bn[i] = (float)b;
-        an[i] = (float)a;
+        bn[i] = (wave_real)b;
+        an[i] = (wave_real)a;
         wavefd_cpml(zh * inv, d0, amax, p->dt, &b, &a);
-        bh[i] = (float)b;
-        ah[i] = (float)a;
+        bh[i] = (wave_real)b;
+        ah[i] = (wave_real)a;
     }
 }
 
@@ -276,14 +277,14 @@ int elastic2d_plan_make(elastic2d_plan *p, const elastic2d_job *j,
     p->wav      = j->wav;
     p->progress = j->progress;
     p->flush    = j->flush;
-    p->area_inv = (float)(1.0 / (dx * dz));
+    p->area_inv = (wave_real)(1.0 / (dx * dz));
     for (m = 0; m < hw; m++) {
-        p->cx[m] = (float)(p->coef[m] / dx);
-        p->cz[m] = (float)(p->coef[m] / dz);
+        p->cx[m] = (wave_real)(p->coef[m] / dx);
+        p->cz[m] = (wave_real)(p->coef[m] / dz);
     }
     for (r = 1; r <= hw; r++) {
         wavefd_coef(2 * r, c);
-        for (m = 0; m < r; m++) p->czr[r - 1][m] = (float)(c[m] / dz);
+        for (m = 0; m < r; m++) p->czr[r - 1][m] = (wave_real)(c[m] / dz);
     }
 
     sz      = (ptrdiff_t)p->nz + 2 * hw;

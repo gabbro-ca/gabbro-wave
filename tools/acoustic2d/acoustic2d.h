@@ -80,21 +80,21 @@ typedef struct {
     int          nt, jt, nto;   /* steps, decimation, output samples */
     int          nwtr;
     double       dt;
-    float        cx[WAVEFD_HW_MAX];     /* c_m / dx */
-    float        cz[WAVEFD_HW_MAX];     /* c_m / dz */
+    wave_real    cx[WAVEFD_HW_MAX];     /* c_m / dx */
+    wave_real    cz[WAVEFD_HW_MAX];     /* c_m / dz */
     wave_real   *kdt;           /* kappa dt at the nodes */
     wave_real   *bxdt;          /* buoyancy dt at (ix + 1/2, iz) */
     wave_real   *bzdt;          /* buoyancy dt at (ix, iz + 1/2) */
     /* the layer's recursion per column and per row, at the nodes
      * (n) and at the half points after them (h): beta then a */
-    float       *xbn, *xan, *xbh, *xah;     /* [nx] */
-    float       *zbn, *zan, *zbh, *zah;     /* [nz] */
+    wave_real   *xbn, *xan, *xbh, *xah;     /* [nx] */
+    wave_real   *zbn, *zan, *zbh, *zah;     /* [nz] */
     wave_stencil src;           /* injection: a volume source at the nodes, a
                                  * force on the grid of its component */
     wave_stencil rec;           /* sampling of p, at the nodes, when comp= has it */
     wave_stencil rvx, rvz;      /* sampling of vx and of vz on their grids, when
                                  * comp= has them */
-    float        area_inv;      /* 1 / (dx dz) */
+    wave_real    area_inv;      /* 1 / (dx dz) */
     const float *wav;           /* [nwtr][nt], borrowed */
     int          progress;
     int          flush;         /* the cpu loop takes denormal numbers as zero */
@@ -133,7 +133,7 @@ void acoustic2d_plan_free(acoustic2d_plan *p);
 
 /* the whole run on the cpu: out is [ncomp][nrec][nto], the
  * components in comp='s order. 0 on success, else msg says why */
-int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
+int acoustic2d_cpu_run(const acoustic2d_plan *p, wave_real *out, char *msg,
                        size_t msgn);
 
 #ifdef GB_WITH_CUDA
