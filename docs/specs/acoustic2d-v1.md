@@ -1,6 +1,6 @@
 # 2-D acoustic finite differences: spec, v1
 
-Updated 2026-12-21 11:09 MST
+Updated 2026-12-24 00:08 MST
 
 **Status: spec, written 2026-12-19 before any code here**, per the
 spec-before-code rule (`CONTRIBUTING.md`). *Amended 2026-12-19 16:56
@@ -557,6 +557,13 @@ each when the gate first passes.
   W3 (with the layer and without), W4 at order 8 and W9's twelve
   sources.*
 
+  *Measured on the card 2026-12-24 00:08 MST on agirard-gpu (Quadro RTX 4000,
+  CUDA 12.9, gcc 13.3), from fresh clones of the branch and of the
+  core at the pin, built with warnings as errors: W9 on W10's
+  fixtures $2.5\times10^{-7}$ (the layer beside the surface) to
+  $5.6\times10^{-6}$ (reciprocity at order 8) of the peak, and the
+  same bytes under `flush=n`.*
+
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 
 ## 9. The adjoint, later
@@ -718,6 +725,15 @@ bytes written; of that, the weights by pointer are 2.21 s to 0.71 s,
 the 32-bit thread numbers 2 to 3 percent, and the sleeping wait
 costs 3 percent of wall time and takes the host's cpu time from
 1.99 s to 0.10 s. About 0.25 s of every run is the CUDA context.*
+*Measured 2026-12-24 00:08 MST, same machine, with `free=` built, on a 1001 by 1001
+model whose velocity rises from 2000 to 3500 m/s with depth (density
+2000, 201 receivers and the source 10 m down, order 4, 2000 steps of
+0.5 ms): with `free=n` the card 0.76 s against 0.75 s for the build
+before `free=`, the cpu 8.2 s against 8.7 s, and the same bytes from
+both builds on both backends; with `free=y` the card 0.73 s and the
+cpu 7.8 s. Under `flush=n` the card and the cpu write the same bytes,
+with the free surface and without it. One cpu run varies by about 10
+percent from the next.*
 The kernels are the plain ones; the roofline
 measure of ADR 0070's exit is for the 3-D kernels and an A100.
 
