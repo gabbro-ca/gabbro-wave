@@ -90,6 +90,16 @@ int  wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
                        int n1, int m1, int m2, int hw, int npts);
 void wave_stencil_free(wave_stencil *s);
 
+/* a table laid out by node, for a backend that gives every node one
+ * thread so that two points whose stencils share a node do not race:
+ * the entries sorted by node, the points kept in turn within a node,
+ * which is the order a loop over the points adds them in. node is
+ * [nnode], ptr [nnode + 1] (node t owns entries ptr[t] .. ptr[t+1] -
+ * 1), pt and w [npt * per] (an entry's point and weight). returns the
+ * node count, or -1 out of memory; the caller frees the four */
+int  wave_stencil_by_node(const wave_stencil *s, int64_t **node, int **ptr,
+                          int **pt, float **w);
+
 /* a time loop's arithmetic mode (spec sect. 3, precision): on x86,
  * results and operands below the smallest normal number are taken as
  * zero for the calling thread, since arithmetic on them is some

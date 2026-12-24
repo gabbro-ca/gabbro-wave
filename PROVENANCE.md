@@ -160,7 +160,9 @@ The log starts 2026-11-09, the day the repository was scaffolded
              written by reciprocity as the dilatation at depth
              under a surface force (one Cagniard integral), which
              agrees with the discrete wavenumber sum to 0.05
-             percent (E8).
+             percent (E8). the cuda backend, added the same day, is
+             this repository's own, on the pattern of
+             tools/acoustic2d/acoustic2d_cuda.cu.
              nothing under ~/CWP_CTEAM or any Madagascar tree was
              opened, and no source of Deepwave, SPECFEM or Devito was
              read.

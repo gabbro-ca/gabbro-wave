@@ -111,8 +111,10 @@ int elastic2d_layer_nz(const elastic2d_plan *p);
 int elastic2d_layer_ix(const elastic2d_plan *p, int c);
 int elastic2d_layer_iz(const elastic2d_plan *p, int c);
 
-/* the host bytes a run of this job holds; nmod the model files read */
-int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto);
+/* the host bytes a run of this job holds: nmod the model files read,
+ * nto the output's samples, and cuda that the fields and the layer's
+ * memory variables are the card's, not the host's */
+int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto, int cuda);
 
 /* build the plan. 0 on success, else msg says why */
 int  elastic2d_plan_make(elastic2d_plan *p, const elastic2d_job *j,
@@ -123,6 +125,18 @@ void elastic2d_plan_free(elastic2d_plan *p);
  * 0 on success, else msg says why */
 int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
                       size_t msgn);
+
+#ifdef GB_WITH_CUDA
+/* the device probe main.c installs: the visible cards, or 0 with the
+ * reason when this build holds no image of the kernels that device 0
+ * runs */
+int elastic2d_cuda_probe(const char **reason);
+
+/* the same run on the card: the plan is the host's, the time loop
+ * the card's, one kernel per operator of the cpu backend */
+int elastic2d_cuda_run(const elastic2d_plan *p, float *out, char *msg,
+                       size_t msgn);
+#endif
 
 #ifdef __cplusplus
 }

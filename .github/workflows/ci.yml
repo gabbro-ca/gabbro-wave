@@ -225,10 +225,11 @@ jobs:
       - name: the examples run
         run: make examples
 
-  ## W9, the cpu/gpu agreement gate (docs/specs/acoustic2d-v1.md
-  ## sect. 10, the core's device story sect. 3): the cuda build with
-  ## the 12.x toolkit the core pins, then the suite against it, which
-  ## runs W9 on the runner's card and fails if it would skip. pinned to
+  ## W9 and E9, the cpu/gpu agreement gates (docs/specs/acoustic2d-v1.md
+  ## sect. 10, docs/specs/elastic2d-v1.md sect. 12, the core's device
+  ## story sect. 3): the cuda build with the 12.x toolkit the core
+  ## pins, then the two suites against it, which run W9 and E9 on the
+  ## runner's card and fail if either would skip. pinned to
   ## ubuntu24, the runner with the card and nvcc on its path. it runs
   ## only while the repository is private, as the passive sibling's
   ## does (the maintainer's ruling of 2026-11-10): on a public

@@ -52,7 +52,7 @@ int elastic2d_layer_iz(const elastic2d_plan *p, int c)
     return c < p->ptop ? c : p->nz - 1 - p->npml + (c - p->ptop);
 }
 
-int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto)
+int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto, int cuda)
 {
     const int64_t hw   = j->order / 2;
     const int64_t ptop = j->free ? 0 : j->npml;
@@ -69,11 +69,16 @@ int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto)
     need += (int64_t)j->nwtr * j->nt * 4;                       /* wav */
     need += nc * j->nrec * nto * 4;                             /* out */
     need += ((int64_t)j->nsrc + j->nrec) * 16;                  /* sxz, rxz */
-    need += fld * 4 * 10;                                       /* five coefficients, five fields */
+    need += fld * 4 * 5;                                        /* five coefficients */
     need += (nx + nz) * 4 * 4 + nx * 4;                         /* the layer's profiles, fsdt */
-    need += (lx * nz + lz * nx) * 4 * 4;                        /* the memory variables */
     need += ((int64_t)j->nsrc + 2 * j->nrec) * per * 12;        /* the stencils */
-    need += nz * 4 * 2;                                         /* two columns of scratch */
+    if (cuda) {
+        need += (int64_t)j->nsrc * per * 24;                    /* the injection by node */
+    } else {
+        need += fld * 4 * 5;                                    /* five fields */
+        need += (lx * nz + lz * nx) * 4 * 4;                    /* the memory variables */
+        need += nz * 4 * 2;                                     /* two columns of scratch */
+    }
     return need;
 }
 

@@ -178,6 +178,55 @@ void wave_stencil_free(wave_stencil *s)
     s->npt = 0;
 }
 
+typedef struct { int64_t node; int pt; float w; } node_entry;
+
+static int by_node(const void *a, const void *b)
+{
+    const node_entry *x = a, *y = b;
+
+    if (x->node != y->node) return x->node < y->node ? -1 : 1;
+    return x->pt < y->pt ? -1 : (x->pt > y->pt ? 1 : 0);
+}
+
+int wave_stencil_by_node(const wave_stencil *s, int64_t **node, int **ptr,
+                         int **pt, float **w)
+{
+    const int   ne = s->npt * s->per;
+    node_entry *e  = malloc((size_t)ne * sizeof *e);
+    int         i, k, nn = 0;
+
+    *node = malloc((size_t)ne * sizeof **node);
+    *ptr  = malloc(((size_t)ne + 1) * sizeof **ptr);
+    *pt   = malloc((size_t)ne * sizeof **pt);
+    *w    = malloc((size_t)ne * sizeof **w);
+    if (e == NULL || *node == NULL || *ptr == NULL || *pt == NULL || *w == NULL) {
+        free(e);
+        free(*node); free(*ptr); free(*pt); free(*w);
+        *node = NULL; *ptr = NULL; *pt = NULL; *w = NULL;
+        return -1;
+    }
+    for (i = 0; i < s->npt; i++) {
+        for (k = 0; k < s->per; k++) {
+            e[i * s->per + k].node = s->idx[(size_t)i * (size_t)s->per + (size_t)k];
+            e[i * s->per + k].pt   = i;
+            e[i * s->per + k].w    = s->w[(size_t)i * (size_t)s->per + (size_t)k];
+        }
+    }
+    qsort(e, (size_t)ne, sizeof *e, by_node);
+    for (i = 0; i < ne; i++) {
+        if (i == 0 || e[i].node != e[i - 1].node) {
+            (*node)[nn] = e[i].node;
+            (*ptr)[nn]  = i;
+            nn++;
+        }
+        (*pt)[i] = e[i].pt;
+        (*w)[i]  = e[i].w;
+    }
+    (*ptr)[nn] = ne;
+    free(e);
+    return nn;
+}
+
 #ifdef WAVE_X86_CSR
 /* the control register's flush-to-zero and denormals-are-zero bits */
 #define WAVE_CSR_FTZ_DAZ 0x8040u

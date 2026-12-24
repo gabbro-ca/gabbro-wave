@@ -1,6 +1,6 @@
 # 2-D elastic velocity-stress finite differences with a free surface: spec, v1
 
-Updated 2026-12-20 08:57 MST
+Updated 2026-12-20 09:16 MST
 
 **Status: spec, written 2026-12-19 17:29 MST before any code of the
 tool**, per the spec-before-code rule (`CONTRIBUTING.md`). It governs
@@ -11,7 +11,8 @@ was restated from what was measured, and sect. 5 gained the weight of
 a horizontal force on the surface row; each change is marked where it
 was made.* *Amended 2026-12-20 08:57 MST: the explosive source, in sect. 1, 2, 3, 5,
 7, 8 (gate E8), 9, 10 and 11; each change is marked where it was
-made.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
+made.* *Amended 2026-12-20 09:16 MST: the CUDA backend, sect. 12, with its
+agreement gate E9.* It stands on `docs/specs/acoustic2d-v1.md`, which it cites
 by section for everything the two tools share, and says only what
 differs.
 
@@ -353,6 +354,7 @@ passes.
   imaginary frequency E2's uses: a buried source sends P along the
   surface strongly enough that the nearest of the periodic sources
   wrapped into the record at 1 percent.*
+- **E9, the agreement gate** of the CUDA backend: sect. 12.
 
 ## 9. The choices, and the rule that decided each
 
@@ -369,9 +371,8 @@ passes.
 
 ## 10. What v1 does not do
 
-A CUDA backend (the acoustic one is the pattern; this tool's plan and
-cpu loop are laid out the same way for it); moment-tensor sources
-other than the explosion, and an explosion on the free surface
+(*A CUDA backend was on this list until 2026-12-20 09:16 MST: sect. 12.*)
+Moment-tensor sources other than the explosion, and an explosion on the free surface
 itself; stress or pressure receivers; a fluid layer;
 attenuation; anisotropy; snapshots; 3-D (item 4); topography (item
 5).
@@ -430,3 +431,60 @@ books have none.
 The absorbing layer, the difference weights, the Lagrange stencils and
 the stability and dispersion measures cite the acoustic spec's
 sources.
+
+## 12. The CUDA backend
+
+*Added and built 2026-12-20 09:16 MST* (`elastic2d_cuda.cu`). The acoustic spec's
+sect. 10, applied to this tool: `device=auto|cpu|cuda` from the
+`[device]` table, the plan built on the host by the shared
+`elastic2d_plan.c`, the cpu backend the reference, no fused
+multiply-add on either side, a card counted only when the build
+holds a kernel image for it, and a run larger than the card's free
+memory refused with both numbers. What is this tool's own:
+
+- **One kernel per operator of the cpu loop**, in the loop's order:
+  the stress half step; the layer's correction to it across $x$,
+  then across $z$ (two kernels, because a corner of the layer takes
+  both and the cpu adds them in that order); the explosion; the free
+  surface's images; the velocity half step; the layer's correction
+  to it across $x$, then $z$; the force; the sampling of each
+  component. The lowered orders under the free surface (sect. 4)
+  are the same sums with the same weights, chosen per row.
+- **Every element is written by one thread.** A node's thread writes
+  that node's two normal stresses and the shear stress of the point
+  after it; the surface's images are written by one thread per
+  column; both injections are laid out by node. The table by node
+  is now `src/wave`'s, shared with `acoustic2d`.
+- The host then holds five arrays on the padded grid, not ten, and
+  `mem=` is checked against that.
+
+**E9, the agreement gate.** On E1's fixture at 18 points (a vertical
+force and a horizontal one on the surface), E8's (an explosion half
+a row under the first, and one in a whole space), E2's layered
+model, E4's heterogeneous model (orders 4 and 8, from the surface to
+depth and back, `free=n`, and `npml=0`), and twelve sources that
+share nodes, each with its own trace, under `jt=3`, as forces and as
+explosions:
+
+- the cuda gather agrees with the cpu gather to **$10^{-4}$** of the
+  gather's largest value, the contract of ADR 0070. *Measured
+  2026-12-20 09:16 MST on agirard-gpu (Quadro RTX 4000, CUDA 12.9):
+  $1\times10^{-6}$ to $6\times10^{-6}$, all of it the cpu's
+  `flush=y`.*
+- under `flush=n` **the two gathers are the same bytes**. *Measured
+  the same day: every sample of every fixture, and of a 1001 by
+  1001 model over 2000 steps.*
+- two runs on the card write the same bytes.
+
+It runs wherever a card exists (`make agreement`, after W9) and says
+out loud when it skips; `--require-cuda` makes a skip a failure. On
+every build the suite also holds the three `device=` behaviours and
+that `flush=` moves the cpu gather by rounding alone. *Measured
+the same day: $2\times10^{-5}$ of the peak on a surface-wave
+fixture at order 8, larger than the acoustic tool's and inside the
+gate.*
+
+Speed, not a gate, the same day and machine, a 1001 by 1001 model
+over 2000 steps: the card 1.2 s at order 4 and at order 8; the cpu
+17.0 s and 23.5 s with the flush, and 67.5 s at order 4 without it,
+so the flush is worth a factor of four here.
