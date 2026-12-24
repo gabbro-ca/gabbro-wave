@@ -200,7 +200,8 @@ static const gb_param params_elastic2d[] = {
       "the receiver coordinates, a table of x then z in metres; "
       "must be given", NULL, "in" },
     { "source", "enum",   "fz",
-      "the force's direction: fz along z, down, or fx along x", "fz,fx", NULL },
+      "the source: a force along z, down (fz), a force along x "
+      "(fx), or an explosion, the wavelet then its moment rate", "fz,fx,explosion", NULL },
     { "comp",   "enum",   "vz",
       "the component written: vz, vx, or both, vx then vz on axis 3", "vz,vx,both", NULL },
     { "free",   "bool",   "y",
@@ -227,19 +228,21 @@ static const gb_param params_elastic2d[] = {
       "failing in malloc", NULL, NULL },
 };
 static const char desc_elastic2d[] =
-    "The particle velocity at the receivers of recs= for the line forces\n"
-    "of srcs= (or the one at sx=, sz=) in the 2-D isotropic elastic medium\n"
-    "of vp=, vs= and den=, by finite differences of velocity and stress on\n"
-    "a staggered grid: second order in time, of the even order order= in\n"
-    "space (docs/specs/elastic2d-v1.md). The motion is P-SV, in the plane\n"
-    "of the model.\n"
+    "The particle velocity at the receivers of recs= for the line sources\n"
+    "of srcs= (or the one at sx=, sz=), forces or explosions, in the 2-D\n"
+    "isotropic elastic medium of vp=, vs= and den=, by finite differences\n"
+    "of velocity and stress on a staggered grid: second order in time, of\n"
+    "the even order order= in space (docs/specs/elastic2d-v1.md). The\n"
+    "motion is P-SV, in the plane of the model.\n"
     "\n"
     "The input is the wavelet, " GB_CLI_PREFIX "wavelet's output, and its time axis is\n"
     "the modelling time axis, as in " GB_CLI_PREFIX "acoustic2d: the time step is its\n"
     "d1, the steps are its n1, nothing is resampled. The wavelet is the\n"
     "force per unit length F(t) in N/m, along z (source=fz, down) or along\n"
-    "x (source=fx). One wavelet trace is fired at every source; a wavelet\n"
-    "of one trace per source fires each its own. The fields start at rest.\n"
+    "x (source=fx); with source=explosion it is the rate of the moment per\n"
+    "unit length of a line explosion, in N/s, taken from both normal\n"
+    "stresses. One wavelet trace is fired at every source; a wavelet of one\n"
+    "trace per source fires each its own. The fields start at rest.\n"
     "\n"
     "The models have depth on axis 1 (down) and x on axis 2, in metres;\n"
     "vp= and vs= are in m/s, vs below vp everywhere and above zero (a\n"
@@ -253,7 +256,8 @@ static const char desc_elastic2d[] =
     "stress imaging on the model's first row: the normal stress is zero\n"
     "there, the stresses above are its odd images, and the differences of\n"
     "velocity are taken at lower order on the rows just under it. A force\n"
-    "or a receiver may lie on the surface itself. A Rayleigh wave wants a\n"
+    "or a receiver may lie on the surface itself; an explosion lies on the\n"
+    "first row of the grid under it or deeper. A Rayleigh wave wants a\n"
     "finer grid than a body wave, whatever order= is: its error falls as\n"
     "the square of the grid spacing and grows with distance, about 1.2\n"
     "percent of the trace's largest value per S wavelength of offset (at\n"
@@ -264,7 +268,8 @@ static const char desc_elastic2d[] =
     "and with free=n above too.\n"
     "\n"
     "Refused: a wavelet whose d1 is past the stability limit of this model\n"
-    "and order=, with the limit in the message. Warned of, on stderr, and\n"
+    "and order=, with the limit in the message; an explosion above the\n"
+    "first row of the grid under a free surface. Warned of, on stderr, and\n"
     "the run goes on: a grid too coarse for the wavelet at the slowest S\n"
     "velocity, and a wavelet whose first sample is not near zero.\n"
     "\n"
@@ -280,12 +285,12 @@ static const char desc_elastic2d[] =
     "runtime, lines and the setup under verbose=y, nothing when stderr is\n"
     "redirected.\n";
 static const char *const usage_elastic2d[] = {
-    "" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] wav.rsf out.rsf",
+    "" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] wav.rsf out.rsf",
     "" GB_CLI_PREFIX "wavelet n1=2001 d1=0.0005 freq=10 t0=0.15 | " GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf den=den.rsf srcs=srcs.rsf recs=recs.rsf comp=both > gather.rsf",
 };
 static const gb_input inputs_elastic2d[] = {
     { "wav.rsf", "one", "float",
-      "the wavelet, a force per unit length in N/m, time on axis 1 (its d1 is the time step and its n1 the steps), one trace or one per source on axis 2; stdin when no file is named" },
+      "the wavelet, a force per unit length in N/m or with source=explosion a moment rate per unit length in N/s, time on axis 1 (its d1 is the time step and its n1 the steps), one trace or one per source on axis 2; stdin when no file is named" },
     { "vp=vp.rsf", "one", "float",
       "the P velocity in m/s, depth on axis 1 (down) and x on axis 2, in metres" },
     { "vs=vs.rsf", "one", "float",
@@ -306,6 +311,10 @@ static const gb_example examples_elastic2d[] = {
       "" GB_CLI_PREFIX "spike n1=41 n2=81 d1=5 d2=5 mag=1000 > vp.rsf\n" GB_CLI_PREFIX "spike n1=2 n2=1 nsp=2 k1=1,2 mag=200,0 > recs.rsf\n" GB_CLI_PREFIX "wavelet n1=401 d1=0.001 freq=8 t0=0.2 |\n" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vp.rsf recs=recs.rsf sx=100 sz=0 > gather.rsf",
       "elastic2d: vs= is not below vp= at sample 1 of axis 1 and 1 of axis 2 (1000 against 1000 m/s)", 1,
       NULL, NULL },
+    { "An explosion on the free surface is refused: it lies on the first row under it or deeper",
+      "" GB_CLI_PREFIX "spike n1=41 n2=81 d1=5 d2=5 mag=1732 > vp.rsf\n" GB_CLI_PREFIX "spike n1=41 n2=81 d1=5 d2=5 mag=1000 > vs.rsf\n" GB_CLI_PREFIX "spike n1=2 n2=1 nsp=2 k1=1,2 mag=200,0 > recs.rsf\n" GB_CLI_PREFIX "wavelet n1=401 d1=0.001 freq=8 t0=0.2 |\n" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf source=explosion \\\n    sx=100 sz=0 > gather.rsf",
+      "elastic2d: source 1, an explosion at z=0, is above the first row of the grid under the free surface, z=5; put it there or deeper, or use a force", 1,
+      NULL, NULL },
 };
 static const char *const refs_elastic2d[] = {
     "Virieux, J., 1986, P-SV wave propagation in heterogeneous media: Velocity-stress finite-difference method: Geophysics, 51, 889-901, doi:10.1190/1.1442147.",
@@ -315,6 +324,7 @@ static const char *const refs_elastic2d[] = {
     "Roden, J. A., and Gedney, S. D., 2000, Convolution PML (CPML): An efficient FDTD implementation of the CFS-PML for arbitrary media: Microwave and Optical Technology Letters, 27, 334-339, doi:10.1002/1098-2760(20001205)27:5<334::AID-MOP14>3.0.CO;2-A.",
     "Komatitsch, D., and Martin, R., 2007, An unsplit convolutional perfectly matched layer improved at grazing incidence for the seismic wave equation: Geophysics, 72, SM155-SM167, doi:10.1190/1.2757586.",
     "Moczo, P., Kristek, J., Vavrycuk, V., Archuleta, R. J., and Halada, L., 2002, 3D heterogeneous staggered-grid finite-difference modeling of seismic motion with volume harmonic and arithmetic averaging of elastic moduli and densities: Bulletin of the Seismological Society of America, 92, 3042-3066, doi:10.1785/0120010167.",
+    "Garvin, W. W., 1956, Exact transient solution of the buried line source problem: Proceedings of the Royal Society of London A, 234, 528-541, doi:10.1098/rspa.1956.0055.",
     "Kristek, J., Moczo, P., and Archuleta, R. J., 2002, Efficient methods to simulate planar free surface in the 3D 4th-order staggered-grid finite-difference schemes: Studia Geophysica et Geodaetica, 46, 355-381, doi:10.1023/A:1019866422821.",
 };
 

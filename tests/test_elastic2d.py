@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E7.
+# the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E8.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E7.
+the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E8.
 
 E1 is Lamb's problem: a vertical line force on the free surface of a
 half-space, both components at surface receivers, against the exact
@@ -22,8 +22,11 @@ discrete wavenumbers at complex frequency. E3 holds the two
 references to each other on a half-space, which is what says E1 and
 E2 compare with the right thing. E4 is reciprocity, with and without
 the free surface; E5 the stability limit; E6 the linearity and time
-invariance of the loop; E7 the refusals. every reference is computed
-here in numpy; the wavelets are the core's own tool's.
+invariance of the loop; E7 the refusals. E8 is the explosion: in a
+whole space against the closed form, and buried under the free surface
+against garvin's (1956) solution, itself held to the discrete
+wavenumber sum. every reference is computed here in numpy; the
+wavelets are the core's own tool's.
 
     tests/test_elastic2d.py --build build --core <core checkout>
     tests/test_elastic2d.py --build build --core <core> --only E1,E3
@@ -48,6 +51,8 @@ TOL_E3  = 5e-3              # one reference against the other, of the peak
 TOL_E4  = 1e-4              # reciprocity away from a free surface, of the peak
 TOL_E4F = 3e-2              # reciprocity with a point on the free surface
 TOL_E6  = 1e-4              # linearity, of the gather's peak
+TOL_E8  = 2e-2              # garvin's problem at 36 points per shortest S wavelength, of the peak
+TOL_E8W = 2e-3              # an explosion in a whole space, of the peak
 
 
 def check(name, ok, detail=''):
@@ -252,17 +257,20 @@ def lamb_surface(t, x, alpha, beta, rho, freq, t0, nq=400000):
 
 ## ---- reference 2: a layered half-space by discrete wavenumber -------------
 
-def surface_kernel(w, k, layers):
+def surface_kernel(w, k, layers, force='z', depth=None):
     '''the surface displacements (ux, uz) of a stack of layers over a
-    half-space under a unit vertical line force on its free surface,
+    half-space under a unit line force on its free surface, vertical
+    (force='z') or horizontal ('x'),
     at the frequency w and the wavenumbers k, for the dependence
     exp(i w t - i k x). in each layer the potentials are phi and psi
     (ux = d/dx phi - d/dz psi, uz = d/dz phi + d/dx psi), each a
     down-going term referred to the layer's top and an up-going one
     referred to its bottom; the half-space has the down-going two. the
-    unknowns are fixed by szz = -1 and sxz = 0 at the surface and by
-    ux, uz, szz, sxz continuous across each interface, and that linear
-    system is solved outright.'''
+    unknowns are fixed by szz = -1 and sxz = 0 at the surface (sxz =
+    -1 and szz = 0 for the horizontal force) and by ux, uz, szz, sxz
+    continuous across each interface, and that linear system is solved
+    outright. with depth= the dilatation at that depth inside the
+    first layer is returned too: it is -(w / alpha)^2 phi.'''
     nl  = len(layers)
     nun = 4 * (nl - 1) + 2
     nk  = len(k)
@@ -295,11 +303,12 @@ def surface_kernel(w, k, layers):
         top  = rows(al, be, rh, one, ep, one, es)
         cols = [0, 1, 2, 3]
     row = 0
-    for q, force in ((top[2], -1.0), (top[3], 0.0)):
+    for q, load in ((top[2], -1.0 if force == 'z' else 0.0),
+                    (top[3], -1.0 if force == 'x' else 0.0)):
         for j, c in enumerate(cols):
             if c is not None:
                 m[:, row, c] = q[j]
-        rhs[:, row] = force
+        rhs[:, row] = load
         row += 1
     for il in range(nl - 1):
         al, be, rh, th = layers[il]
@@ -323,7 +332,14 @@ def surface_kernel(w, k, layers):
     sol = np.linalg.solve(m, rhs[:, :, None])[:, :, 0]
     ux = sum(top[0][j] * sol[:, c] for j, c in enumerate(cols) if c is not None)
     uz = sum(top[1][j] * sol[:, c] for j, c in enumerate(cols) if c is not None)
-    return ux, uz
+    if depth is None:
+        return ux, uz
+    al, be, rh, th = layers[0]
+    na  = np.sqrt(k * k - (w / al) ** 2)
+    phi = sol[:, cols[0]] * np.exp(-na * depth)
+    if cols[1] is not None:
+        phi = phi + sol[:, cols[1]] * np.exp(-na * (th - depth))
+    return ux, uz, -(w / al) ** 2 * phi
 
 
 def layered_surface(t, x, layers, freq, t0, kfac=12.0):
@@ -365,6 +381,135 @@ def layered_surface(t, x, layers, freq, t0, kfac=12.0):
     grow = np.exp(wi * t)
     return (np.fft.irfft(vxs, nt, axis=1) / dt * grow,
             np.fft.irfft(vzs, nt, axis=1) / dt * grow)
+
+
+## ---- the explosion's references ---------------------------------------------
+##
+## a line explosion of moment M(t) per unit length is the body force
+## -M grad delta. by reciprocity the displacement it makes along n at a
+## point is M convolved with the dilatation, at the source, of a unit
+## impulsive force along n at that point: so the velocity is the moment
+## rate convolved with that dilatation, and the surface seismogram of a
+## buried explosion is the dilatation at depth under a surface force.
+
+def garvin_surface(t, x, depth, alpha, beta, rho, freq, t0, n=200000, ng=6):
+    '''the particle velocity (vx, vz) on the surface of a half-space at
+    the offset x > 0 from a line explosion at the depth `depth`, its
+    moment rate a ricker: garvin (1956), by the method of cagniard.
+
+    under a surface force the P potential's amplitude follows from the
+    two traction conditions, and the dilatation at depth is one
+    integral over the slowness p with the phase of a P ray alone, which
+    turns onto the path where q x + gamma_a depth = t is real:
+
+        q(t) = (x t + i depth sqrt(t^2 - r^2 / alpha^2)) / r^2,
+
+    r the distance, from t = r / alpha on. the dilatation under the
+    impulsive force is d/dt of Im[g(q) dq/dt] / pi, with
+
+        g_z = -chi / (mu alpha^2 R),   g_x = -2 q gamma_b / (mu alpha^2 R)
+
+    for the vertical and the horizontal force (chi, gamma and R as in
+    lamb_surface). dq/dt is singular as an inverse root at the arrival,
+    so Im[g dq/dt] is integrated once in time with t = r / alpha + y^2,
+    which takes the root away (gauss and legendre, ng points per step),
+    and the velocity is that integral convolved with the wavelet's
+    second derivative. the horizontal dilatation is odd in the offset,
+    and the receiver is at -x as the force sees the source.'''
+    mu   = rho * beta ** 2
+    r    = np.hypot(x, depth)
+    ta   = r / alpha
+    tend = max(t.max(), ta + 4.0 * t0)
+    dtau = (tend - ta) / n
+    ye   = np.sqrt(dtau * np.arange(n + 1))                 # the steps' edges in y
+    gx, gw = np.polynomial.legendre.leggauss(ng)
+    ym   = 0.5 * (ye[1:] + ye[:-1])[:, None]
+    yh   = 0.5 * (ye[1:] - ye[:-1])[:, None]
+    y    = ym + yh * gx[None, :]
+    tt   = ta + y * y
+    root = np.sqrt(y * y + 2.0 * ta)                        # sqrt(t^2 - ta^2) = y root
+    q    = (x * tt + 1j * depth * y * root) / r ** 2
+    dq   = (2.0 * y * x + 2j * depth * tt / root) / r ** 2  # dq/dt times dt/dy
+    ga   = np.sqrt(alpha ** -2 - q * q)
+    gb   = np.sqrt(beta ** -2 - q * q)
+    chi  = beta ** -2 - 2.0 * q * q
+    ray  = chi * chi + 4.0 * q * q * ga * gb
+    jz   = np.cumsum(((-chi / ray * dq).imag * gw[None, :]).sum(axis=1) * yh[:, 0])
+    jx   = np.cumsum(((-2.0 * q * gb / ray * dq).imag * gw[None, :]).sum(axis=1) * yh[:, 0])
+    f2   = ricker_d2(dtau * np.arange(n), freq, t0)
+    nfft = 1 << int(np.ceil(np.log2(2 * n)))
+    spec = np.fft.rfft(f2, nfft)
+    tc   = ta + dtau + dtau * np.arange(2 * n - 1)
+    amp  = dtau / (np.pi * mu * alpha ** 2)
+    vz   = np.interp(t, tc, np.fft.irfft(np.fft.rfft(jz, nfft) * spec, nfft)[:2 * n - 1] * amp,
+                     left=0.0)
+    vx   = np.interp(t, tc, np.fft.irfft(np.fft.rfft(jx, nfft) * spec, nfft)[:2 * n - 1] * amp,
+                     left=0.0)
+    return -vx, vz
+
+
+def layered_explosion(t, x, depth, layers, freq, t0, kfac=12.0):
+    '''the particle velocity (vx, vz) on the free surface of a stack of
+    layers over a half-space, at the offsets x, from a line explosion
+    at `depth` inside the first layer, its moment rate a ricker: the
+    dilatation at the source under a unit force at the receiver, from
+    surface_kernel, summed over discrete wavenumbers at complex
+    frequency as layered_surface sums. a buried source sends P along
+    the surface far more strongly than a surface force does, and the
+    nearest of the line of sources, arriving 1.2 windows late, would
+    wrap into the record at exp(-pi) of its size under layered_surface's
+    damping: the imaginary part is twice that here.'''
+    x      = np.atleast_1d(np.asarray(x, dtype=float))
+    nt, dt = len(t), t[1] - t[0]
+    tw     = nt * dt
+    wi     = 2.0 * np.pi / tw
+    amax   = max(lay[0] for lay in layers)
+    bmin   = min(lay[1] for lay in layers)
+    length = x.max() + 1.2 * amax * tw + 200.0
+    spec   = dt * np.fft.rfft(ricker(t, freq, t0) * np.exp(-wi * t))
+    wr     = 2.0 * np.pi * np.fft.rfftfreq(nt, dt)
+    vxs    = np.zeros((len(x), len(wr)), dtype=complex)
+    vzs    = np.zeros((len(x), len(wr)), dtype=complex)
+    dk     = 2.0 * np.pi / length
+    for iw in np.nonzero(np.abs(spec) > 1e-7 * np.abs(spec).max())[0]:
+        w   = wr[iw] - 1j * wi
+        nk  = int(np.ceil(kfac * max(abs(w), 2.0 * np.pi * freq) / bmin / dk))
+        k   = dk * np.arange(-nk, nk + 1)
+        tap  = np.ones(len(k))
+        edge = np.abs(k) > (2.0 / 3.0) * k[-1]
+        tap[edge] = 0.5 * (1.0 + np.cos(3.0 * np.pi * (np.abs(k[edge]) / k[-1] - 2.0 / 3.0)))
+        ## the source is at -x from the receiver, where the force is
+        ph  = np.exp(1j * np.outer(x, k))
+        _, _, dz = surface_kernel(w, k, layers, force='z', depth=depth)
+        _, _, dx = surface_kernel(w, k, layers, force='x', depth=depth)
+        vxs[:, iw] = spec[iw] * (ph * (dx * tap)).sum(axis=1) / length
+        vzs[:, iw] = spec[iw] * (ph * (dz * tap)).sum(axis=1) / length
+    grow = np.exp(wi * t)
+    return (np.fft.irfft(vxs, nt, axis=1) / dt * grow,
+            np.fft.irfft(vzs, nt, axis=1) / dt * grow)
+
+
+def explosion_whole(t, dx, dz, alpha, rho, freq, t0, ny=6000):
+    '''the particle velocity (vx, vz) at (dx, dz) from a line explosion
+    in a whole space, its moment rate a ricker w. the displacement
+    potential obeys the scalar wave equation with the source M / (rho
+    alpha^2), so the radial velocity is
+
+        vr = -1 / (2 pi rho alpha^2) d/dr (w * G)(r, t),
+        G  = H(t - r / alpha) / sqrt(t^2 - r^2 / alpha^2),
+
+    the 2-D green's function of the acoustic gates. with t = r / alpha
+    + y^2 + (the wavelet's time) the root goes, and the derivative in r
+    is taken under the integral in closed form.'''
+    r    = np.hypot(dx, dz)
+    ta   = r / alpha
+    ymax = np.sqrt(max(t.max() - ta, 0.0)) + 1e-9
+    y    = (np.arange(ny) + 0.5) * (ymax / ny)
+    arg  = t[:, None] - ta - (y * y)[None, :]
+    den  = (y * y + 2.0 * ta)[None, :]
+    kern = 2.0 * ricker_d1(arg, freq, t0) / np.sqrt(den) + 2.0 * ricker(arg, freq, t0) / den ** 1.5
+    vr   = kern.sum(axis=1) * (ymax / ny) / (2.0 * np.pi * rho * alpha ** 3)
+    return vr * dx / r, vr * dz / r
 
 
 ## ---- E1: lamb's problem ----------------------------------------------------
@@ -646,7 +791,9 @@ def test_e7(h):
         ('no vs=',                [wav, f'vp={vp}', f'recs={recs}', 'sx=200', 'sz=0'],          'vp= and vs= must be given'),
         ('no recs=',              [wav, f'vp={vp}', f'vs={vs}', 'sx=200', 'sz=0'],               'recs= must be given'),
         ('no source',             [wav, f'vp={vp}', f'vs={vs}', f'recs={recs}'],                 'the source is srcs='),
-        ('a source it does not know', ok + ['source=explosion'],                                 'source=explosion is not one of fz or fx'),
+        ('a source it does not know', ok + ['source=fy'],                                        'source=fy is not one of fz, fx, or explosion'),
+        ('an explosion on the free surface', ok + ['source=explosion'],                          'source 1, an explosion at z=0, is above the first row of the grid under the free surface, z=10'),
+        ('an explosion above the first row', [wav, f'vp={vp}', f'vs={vs}', f'recs={recs}', 'sx=200', 'sz=9', 'source=explosion'], 'source 1, an explosion at z=9, is above the first row'),
         ('a component it does not know', ok + ['comp=p'],                                        'comp=p is not one of vz, vx, or both'),
         ('vs at vp',              [wav, f'vp={vp}', f'vs={vp}', f'recs={recs}', 'sx=200', 'sz=0'], 'vs= is not below vp= at sample 1 of axis 1 and 1 of axis 2'),
         ('a fluid',               [wav, f'vp={vp}', f'vs={h.model(zero, dx, dx)}', f'recs={recs}', 'sx=200', 'sz=0'], 'vs= holds a value that is not positive and finite, at sample 6 of axis 1 and 6 of axis 2'),
@@ -670,11 +817,87 @@ def test_e7(h):
     _, err = h.gather([h.wavelet(401, 1e-3, 30.0, 0.05)] + ok[1:])
     check('E7 a coarse grid is warned of, at the S wavelength',
           'points per shortest S wavelength' in err, err)
+    ## without a free surface the top row is a row like another
+    g, _ = h.gather(ok + ['source=explosion', 'free=n'])
+    check('E7 an explosion on the top row runs when the top is not free', peak(g) > 0.0)
     note(f'E7: {len(cases)} refusals, each with its message and no output left')
 
 
+## ---- E8: the explosion ---------------------------------------------------------
+
+def explosion_run(h, dx, dt, src, recs, freq, t0, tw, size, free):
+    '''the tool on the half-space's medium, an explosion at src, both
+    components at recs. [comp][rec][nt].'''
+    al, be, rh = HALF
+    nx, nz = int(round(size[0] / dx)) + 1, int(round(size[1] / dx)) + 1
+    nt = int(round(tw / dt)) + 1
+    g, _ = h.gather([h.wavelet(nt, dt, freq, t0),
+                     f'vp={h.model(np.full((nx, nz), al), dx, dx)}',
+                     f'vs={h.model(np.full((nx, nz), be), dx, dx)}',
+                     f'den={h.model(np.full((nx, nz), rh), dx, dx)}',
+                     f'recs={h.table(recs)}', f'sx={src[0]}', f'sz={src[1]}', 'comp=both',
+                     'source=explosion', f'free={free}'])
+    return g, dt * np.arange(nt)
+
+
+def test_e8(h):
+    al, be, rh = HALF
+    freq, t0   = 10.0, 0.15
+    ## the two references of the buried explosion, one against the other
+    t     = 1e-3 * np.arange(900)
+    refs  = 0.0
+    for x, depth in ((200.0, 50.0), (400.0, 2.5), (300.0, 150.0)):
+        cx, cz = garvin_surface(t, x, depth, al, be, rh, freq, t0)
+        dx, dz = layered_explosion(t, [x], depth, [(al, be, rh, None)], freq, t0)
+        ex, ez = peak(cx - dx[0]) / peak(cx), peak(cz - dz[0]) / peak(cz)
+        refs   = max(refs, ex, ez)
+        check(f'E8 the two references agree at {x:.0f} m from an explosion {depth:g} m deep',
+              max(ex, ez) < TOL_E3, f'vx {ex:.3e}, vz {ez:.3e}')
+    ## a whole space: the source's size, sign and timing, away from any
+    ## surface. the source is between nodes on both axes
+    src   = (300.7, 299.1)
+    recs  = [(450.3, 300.0), (300.0, 420.7), (391.1, 205.5)]
+    g, t  = explosion_run(h, 2.0, 5e-4, src, recs, freq, t0, 0.6, (600.0, 600.0), 'n')
+    whole = 0.0
+    for i, (x, z) in enumerate(recs):
+        rx, rz = explosion_whole(t, x - src[0], z - src[1], al, rh, freq, t0)
+        scale  = max(peak(rx), peak(rz))
+        e      = max(peak(g[0, i] - rx), peak(g[1, i] - rz)) / scale
+        whole  = max(whole, e)
+        check(f'E8 an explosion in a whole space at ({x - src[0]:.1f}, {z - src[1]:.1f}) m '
+              f'against the closed form', e < TOL_E8W, f'{e:.3e} of the peak, gate {TOL_E8W:g}')
+    ## garvin's problem: on the first row under the surface, between
+    ## that row and the next (where the table is one-sided), a little
+    ## deeper, and deep
+    recs  = [(400.0, 0.0), (500.0, 0.0), (600.0, 0.0)]
+    worst = {}
+    for dx, dt, depths in ((1.0, 2.5e-4, (1.0, 1.5, 3.0, 100.0)), (2.0, 5e-4, (3.0,))):
+        for depth in depths:
+            g, t = explosion_run(h, dx, dt, (200.0, depth), recs, freq, t0, 0.8,
+                                 (800.0, 400.0), 'y')
+            e = []
+            for i, (x, _) in enumerate(recs):
+                rx, rz = garvin_surface(t, x - 200.0, depth, al, be, rh, freq, t0)
+                e.append((peak(g[0, i] - rx) / peak(rx), peak(g[1, i] - rz) / peak(rz)))
+                if dx == 1.0:
+                    for comp, v in zip(('vx', 'vz'), e[-1]):
+                        check(f'E8 {comp} at {x - 200.0:.0f} m from an explosion {depth:g} m '
+                              f'deep against garvin\'s solution', v < TOL_E8,
+                              f'{v:.3e} of the peak, gate {TOL_E8:g}')
+            worst[(dx, depth)] = max(max(v) for v in e)
+    rate = np.log2(worst[(2.0, 3.0)] / worst[(1.0, 3.0)])
+    check('E8 the error falls as the square of the grid spacing',
+          1.5 < rate < 2.5, f'order {rate:.2f} from {worst[(2.0, 3.0)]:.3e} and '
+          f'{worst[(1.0, 3.0)]:.3e}')
+    note(f'E8: the explosion\'s references agree to {refs:.1e} of the peak (gate {TOL_E3:g}); '
+         f'a whole space {whole:.1e} (gate {TOL_E8W:g}); against garvin\'s solution at 36 '
+         f'points per shortest S wavelength, the worst of vx and vz at 200 to 400 m: ' +
+         ', '.join(f'{worst[(1.0, d)]:.4f} at {d:g} m deep' for d in (1.0, 1.5, 3.0, 100.0)) +
+         f' (gate {TOL_E8:g}); order {rate:.2f} in the spacing')
+
+
 GATES = [('E3', test_e3), ('E1', test_e1), ('E2', test_e2), ('E4', test_e4),
-         ('E5', test_e5), ('E6', test_e6), ('E7', test_e7)]
+         ('E5', test_e5), ('E6', test_e6), ('E7', test_e7), ('E8', test_e8)]
 
 
 def main():

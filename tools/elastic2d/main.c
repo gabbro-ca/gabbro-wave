@@ -146,8 +146,9 @@ int gb_tool_elastic2d(int argc, char **argv)
     }
     if (strcmp(src, "fz") == 0)      j.source = ELASTIC2D_FZ;
     else if (strcmp(src, "fx") == 0) j.source = ELASTIC2D_FX;
+    else if (strcmp(src, "explosion") == 0) j.source = ELASTIC2D_EXPLOSION;
     else {
-        fprintf(stderr, PROG ": source=%s is not fz or fx\n", src);
+        fprintf(stderr, PROG ": source=%s is not fz, fx or explosion\n", src);
         rc = 1;
         goto done;
     }

@@ -31,7 +31,7 @@
 extern "C" {
 #endif
 
-enum { ELASTIC2D_FZ = 0, ELASTIC2D_FX = 1 };                    /* source= */
+enum { ELASTIC2D_FZ = 0, ELASTIC2D_FX = 1, ELASTIC2D_EXPLOSION = 2 }; /* source= */
 enum { ELASTIC2D_VZ = 0, ELASTIC2D_VX = 1, ELASTIC2D_BOTH = 2 }; /* comp= */
 
 /* what a run is asked for, as the command line gives it */
@@ -45,7 +45,7 @@ typedef struct {
     double        pmlr;     /* the layer's reflection coefficient */
     double        fpeak;    /* [Hz] the wavelet's peak frequency */
     int           free;     /* the top is a free surface */
-    int           source;   /* ELASTIC2D_FZ or _FX */
+    int           source;   /* ELASTIC2D_FZ, _FX or _EXPLOSION */
     int           comp;     /* ELASTIC2D_VZ, _VX or _BOTH */
     int           nt;       /* steps: the wavelet's samples */
     double        dt;       /* [s] the wavelet's step */
@@ -89,7 +89,8 @@ typedef struct {
      * and at the half points after them (h): beta then a */
     float       *xbn, *xan, *xbh, *xah;     /* [nx] */
     float       *zbn, *zan, *zbh, *zah;     /* [nz] */
-    wave_stencil src;           /* injection, on the grid of the force's component */
+    wave_stencil src;           /* injection, on the grid of the force's component,
+                                 * or on the nodes for an explosion */
     wave_stencil rvx, rvz;      /* sampling, on the grids of vx and of vz */
     float        area_inv;      /* 1 / (dx dz) */
     const float *wav;           /* [nwtr][nt], borrowed */

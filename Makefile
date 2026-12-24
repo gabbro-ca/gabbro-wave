@@ -235,7 +235,7 @@ core-pin:
 ## against references computed in numpy inside the test; W9, the
 ## cpu/gpu agreement gate, runs when the build carries the cuda
 ## backend and a card is visible, and says out loud when it skips.
-## then the gates of docs/specs/elastic2d-v1.md sect. 8, E1 to E7. a CORE off
+## then the gates of docs/specs/elastic2d-v1.md sect. 8, E1 to E8. a CORE off
 ## the pin is warned about first, not refused: the gates may run
 ## against an integration checkout, but never silently. the tests
 ## make their wavelets with the core's own tool, so the core's tools
