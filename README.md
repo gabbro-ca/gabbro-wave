@@ -77,6 +77,14 @@ cpu backend is the reference: the agreement gate holds the card to it
 at one part in ten thousand, and under `flush=n` the two write the
 same bytes.
 
+The repository is public, so ci does not run the agreement gate: a
+runner with a card attached to a public repository would run
+whatever a fork's pull request brought. `scripts/gpu_nightly.sh`
+runs it each night on the maintainer's machine with a card, on
+`main` at the core pin, gives way when the card is busy with other
+work, and posts the result on `main` as the commit status "gpu
+agreement"; its header has the one-time setup.
+
 The binary is one launcher, `gbwave`, with each tool linked beside it
 under its own name: `gbacoustic2d ...` and `gbwave acoustic2d ...`
 are the same call, and `gbwave doc acoustic2d` prints the manual

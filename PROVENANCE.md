@@ -168,6 +168,17 @@ The log starts 2026-11-09, the day the repository was scaffolded
              read.
 - copied?:   no.
 
+### scripts/gpu_nightly.sh
+- source:    the passive sibling's scripts/gpu_nightly.sh, this
+             project's own work under the same licence.
+- consulted: 2026-12-20
+- by:        aaronjgirard
+- what:      the whole script, carried over with its month and its
+             install paths changed. added here: the run gives way
+             when another process is computing on the card.
+- copied?:   scripts/gpu_nightly.sh, from gabbro-passive at its
+             origin/main, Apache-2.0, the gabbro authors' own.
+
 ## Every tool, one line each
 
 After the core's list of the same name. Each line quotes the tool's

@@ -235,7 +235,9 @@ jobs:
   ## does (the maintainer's ruling of 2026-11-10): on a public
   ## repository a fork's pull request can bring a workflow of its own
   ## to any runner attached, so once public the gate is run on main
-  ## alone, from a machine with a card, by make agreement.
+  ## alone, from a machine with a card: scripts/gpu_nightly.sh runs
+  ## make agreement there each night and posts the result on main as
+  ## the commit status "gpu agreement".
   agreement:
     name: cpu/gpu agreement at the core pin
     if: github.event.repository.private && !inputs.hosted
