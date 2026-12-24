@@ -234,7 +234,8 @@ core-pin:
 ## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W9,
 ## against references computed in numpy inside the test; W9, the
 ## cpu/gpu agreement gate, runs when the build carries the cuda
-## backend and a card is visible, and says out loud when it skips. a CORE off
+## backend and a card is visible, and says out loud when it skips.
+## then the gates of docs/specs/elastic2d-v1.md sect. 8, E1 to E7. a CORE off
 ## the pin is warned about first, not refused: the gates may run
 ## against an integration checkout, but never silently. the tests
 ## make their wavelets with the core's own tool, so the core's tools
@@ -244,6 +245,7 @@ test: all core-tools
 	    echo "test: warning: $(CORE) is not at the pin $(PIN_FILE) names;" \
 	         "the gates run against it anyway (make core-pin says why)" >&2
 	@$(PYTHON) -B tests/test_acoustic2d.py --build $(BUILD) --core $(CORE)
+	@$(PYTHON) -B tests/test_elastic2d.py --build $(BUILD) --core $(CORE)
 
 ## W9, the cpu/gpu agreement gate (spec sect. 10): the cuda build,
 ## then the suite against it, in which a skipped W9 is a failure.

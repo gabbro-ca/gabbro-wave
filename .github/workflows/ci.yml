@@ -212,7 +212,9 @@ jobs:
       ## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W8,
       ## each against a reference computed in numpy inside the test,
       ## and of W9 the part that needs no card (device=auto says once
-      ## that it fell back, device=cuda refuses before any output).
+      ## that it fell back, device=cuda refuses before any output);
+      ## then the gates of docs/specs/elastic2d-v1.md sect. 8, E1 to
+      ## E7, with Lamb's problem and the layered reference.
       ## make test builds the core's tools first: the gates fire the
       ## core's own wavelet.
       - name: the gates hold

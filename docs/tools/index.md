@@ -3,7 +3,7 @@
 
 # The tools
 
-Updated 2026-12-19 17:18 MST
+Updated 2026-12-19 17:54 MST
 
 One directory per tool, each with a `tool.toml`, the same registry
 pattern as the core: the toml is the single source of truth and the
@@ -14,13 +14,14 @@ absorbing layer's profiles, the Lagrange stencils that sources and
 receivers use, the wavelet's spectrum, and the readers of models and
 coordinate tables.
 
-One tool lives here, with a generated manual, `docs/tools/acoustic2d.md`
+Two tools live here, each with a generated manual under `docs/tools/`
 (`gbacoustic2d --help` prints the usage, `gbwave doc acoustic2d` the
 whole manual, references included):
 
 | tool | what it does | backends | spec | what the tests hold it to |
 |---|---|---|---|---|
 | `acoustic2d` | the pressure gather of line sources in a 2-D acoustic medium of velocity and density, by staggered finite differences of order 2 to 16 with a convolutional perfectly matched layer; sources and receivers by coordinate | cpu, cuda | `docs/specs/acoustic2d-v1.md` | the gates W1 to W9 of the spec: the analytic line-source solution, the measured convergence order, the layer's reflection, reciprocity, the stability limit, the dispersion line, linearity and time invariance, the refusals, and W9, the cpu/gpu agreement gate |
+| `elastic2d` | the particle-velocity gather of line forces in a 2-D isotropic elastic medium of P velocity, S velocity and density, P-SV motion, by staggered velocity-stress finite differences with a free surface (stress imaging) and a convolutional perfectly matched layer | cpu | `docs/specs/elastic2d-v1.md` | the gates E1 to E7 of the spec: Lamb's problem against its closed form, a layer over a half-space against a reflectivity reference, the two references against each other, reciprocity, the stability limit, linearity and time invariance, the refusals |
 
 Building needs a core checkout at the pin (`README.md`, Building).
 Each file of a tool has one job: `main.c` is the command line and the
@@ -40,3 +41,4 @@ cpu at one part in ten thousand, and to the same bytes under
 | tool | summary |
 |---|---|
 | [gbacoustic2d](acoustic2d.md) | 2-D acoustic finite-difference modelling of a gather from a wavelet, a velocity model and coordinates. |
+| [gbelastic2d](elastic2d.md) | 2-D elastic finite-difference modelling of a gather of particle velocity under a free surface. |

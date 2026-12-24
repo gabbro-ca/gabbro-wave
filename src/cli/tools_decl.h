@@ -15,5 +15,6 @@
 #define GB_TOOLS_DECL_H
 
 int gb_tool_acoustic2d(int argc, char **argv);
+int gb_tool_elastic2d (int argc, char **argv);
 
 #endif /* GB_TOOLS_DECL_H */
