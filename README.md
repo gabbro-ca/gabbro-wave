@@ -1,6 +1,6 @@
 # gabbro-wave
 
-Updated 2026-12-19 17:18 MST
+Updated 2026-12-19 17:54 MST
 
 Wave modelling for gabbro: finite-difference engines, acoustic first,
 as a 1.x sibling of the core,
@@ -9,11 +9,12 @@ as a 1.x sibling of the core,
 here gates the release, and 1.0's promise, a passive and continuous
 processing framework, is unchanged.
 
-**Status: items 1 and 2 of the order below are built, 2026-12-19.**
-The repository holds one tool, `acoustic2d` (2-D acoustic finite
-differences, with a cpu backend and a cuda backend), its
-specification (`docs/specs/acoustic2d-v1.md`) and its gates
-(`tests/test_acoustic2d.py`), beside the core pin, the ci that runs
+**Status: items 1 to 3 of the order below are built, 2026-12-19.**
+The repository holds two tools: `acoustic2d` (2-D acoustic finite
+differences) and `elastic2d` (2-D elastic velocity-stress finite
+differences with a free surface), each with a cpu backend and a cuda
+backend, each with its specification under `docs/specs/` and its
+gates under `tests/`, beside the core pin, the ci that runs
 the core's gates against this tree, and a stub python package.
 [`tools/README.md`](tools/README.md) lists the tools and what each
 is held to. Phase 11's step 0 (the audit re-pinned,
@@ -55,8 +56,9 @@ read -r tag sha < meta/CORE_PIN                 # the pin's tag and its sha
 git clone https://github.com/gabbro-ca/gabbro.git ../gabbro
 git -C ../gabbro checkout "$tag"                # the core at the pin
 make core-pin CORE=../gabbro                    # the checkout is at the pin's sha
-make CORE=../gabbro                             # build/gbwave and build/gbacoustic2d
-make test CORE=../gabbro                        # the gates of the spec, W1 to W9
+make CORE=../gabbro                             # build/gbwave, gbacoustic2d, gbelastic2d
+make test CORE=../gabbro                        # the gates of the specs, W1 to W13 and E1 to E12
+make WAVE_DOUBLE=1 CORE=../gabbro               # build-double/: the cpu backend in double, for gradient checks
 make examples CORE=../gabbro                    # every example of the manual runs
 ```
 
@@ -64,7 +66,7 @@ With a card, nvcc of the CUDA 12.x line and a C++ compiler:
 
 ```sh
 make GB_WITH_CUDA=1 CORE=../gabbro              # build-cuda/, both backends
-make agreement CORE=../gabbro                   # the gates, with W9 on the card
+make agreement CORE=../gabbro                   # the gates, with W9 and E9 on the card
 ```
 
 A tool with two backends takes `device=`: `auto` (the default) runs
@@ -86,7 +88,8 @@ agreement"; its header has the one-time setup.
 The binary is one launcher, `gbwave`, with each tool linked beside it
 under its own name: `gbacoustic2d ...` and `gbwave acoustic2d ...`
 are the same call, and `gbwave doc acoustic2d` prints the manual
-([`docs/tools/acoustic2d.md`](docs/tools/acoustic2d.md)). A first
+([`docs/tools/acoustic2d.md`](docs/tools/acoustic2d.md),
+[`docs/tools/elastic2d.md`](docs/tools/elastic2d.md)). A first
 gather, with the core's `gbspike` and `gbwavelet` on the path
 (`make core-tools` links them into `build/`):
 

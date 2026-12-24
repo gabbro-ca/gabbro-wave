@@ -140,12 +140,61 @@ out:
     return rc;
 }
 
+/* the weights along axis 1 under a free surface on node row 0: xi is
+ * the position in the field's own points, off the mirror's shift
+ * (2 sh1: 0 on the nodes, 1 on the half points) and par the image's
+ * sign. a stencil that stays under the surface is wavefd_lagrange's;
+ * one that reaches above it is the same polynomial's weights on the
+ * unmoved points, folded onto points 0 .. npts - 1 */
+static void lagrange_fold(double xi, int m, int npts, int off, int par,
+                          int *k0, double *w)
+{
+    double wr[WAVEFD_ORDER_MAX];
+    int    first = (int)floor(xi) - npts / 2 + 1, j, k, l;
+
+    if (par == 0 || first >= 0) {
+        wavefd_lagrange(xi, m, npts, k0, w);
+        return;
+    }
+    for (k = 0; k < npts; k++) {
+        double v = 1.0;
+
+        for (l = 0; l < npts; l++) {
+            if (l != k) v *= (xi - (double)(first + l)) / (double)(k - l);
+        }
+        wr[k] = v;
+    }
+    /* point j >= 0 takes its own weight and, with the sign par, that
+     * of its mirror -j - off; node 0 under an odd image takes none */
+    for (j = 0; j < npts; j++) {
+        const int mk = -j - off;
+        double    v  = (j - first < npts) ? wr[j - first] : 0.0;
+
+        if (mk != j) {
+            if (mk - first >= 0 && mk - first < npts) v += (double)par * wr[mk - first];
+        } else if (par < 0) {
+            v = 0.0;
+        }
+        w[j] = v;
+    }
+    *k0 = 0;
+}
+
 int wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
                       const double *xi2, double sh1, double sh2,
-                      int n1, int n2, int hw, int npts)
+                      int n1, int m1, int m2, int hw, int npts)
+{
+    return wave_stencil_make_fold(s, npt, xi1, xi2, sh1, sh2, n1, m1, m2, hw,
+                                  npts, 0);
+}
+
+int wave_stencil_make_fold(wave_stencil *s, int npt, const double *xi1,
+                           const double *xi2, double sh1, double sh2,
+                           int n1, int m1, int m2, int hw, int npts, int par)
 {
     double  w1[WAVEFD_ORDER_MAX], w2[WAVEFD_ORDER_MAX];
     int64_t stride = (int64_t)n1 + 2 * hw;
+    int     off    = sh1 > 0.0 ? 1 : 0;
     int     i, a, b, k1, k2;
 
     s->npt = npt;
@@ -157,8 +206,8 @@ int wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
         int64_t *idx = s->idx + (size_t)i * (size_t)s->per;
         float   *w   = s->w   + (size_t)i * (size_t)s->per;
 
-        wavefd_lagrange(xi1[i] - sh1, n1, npts, &k1, w1);
-        wavefd_lagrange(xi2[i] - sh2, n2, npts, &k2, w2);
+        lagrange_fold(xi1[i] - sh1, m1, npts, off, par, &k1, w1);
+        wavefd_lagrange(xi2[i] - sh2, m2, npts, &k2, w2);
         for (b = 0; b < npts; b++) {
             for (a = 0; a < npts; a++) {
                 idx[b * npts + a] = ((int64_t)k2 + b + hw) * stride + k1 + a + hw;
@@ -176,6 +225,79 @@ void wave_stencil_free(wave_stencil *s)
     s->idx = NULL;
     s->w   = NULL;
     s->npt = 0;
+}
+
+typedef struct { int64_t node; int pt; float w; } node_entry;
+
+static int by_node(const void *a, const void *b)
+{
+    const node_entry *x = a, *y = b;
+
+    if (x->node != y->node) return x->node < y->node ? -1 : 1;
+    return x->pt < y->pt ? -1 : (x->pt > y->pt ? 1 : 0);
+}
+
+int wave_stencil_by_node(const wave_stencil *s, int64_t **node, int **ptr,
+                         int **pt, float **w)
+{
+    const int   ne = s->npt * s->per;
+    node_entry *e  = malloc((size_t)ne * sizeof *e);
+    int         i, k, nn = 0;
+
+    *node = malloc((size_t)ne * sizeof **node);
+    *ptr  = malloc(((size_t)ne + 1) * sizeof **ptr);
+    *pt   = malloc((size_t)ne * sizeof **pt);
+    *w    = malloc((size_t)ne * sizeof **w);
+    if (e == NULL || *node == NULL || *ptr == NULL || *pt == NULL || *w == NULL) {
+        free(e);
+        free(*node); free(*ptr); free(*pt); free(*w);
+        *node = NULL; *ptr = NULL; *pt = NULL; *w = NULL;
+        return -1;
+    }
+    for (i = 0; i < s->npt; i++) {
+        for (k = 0; k < s->per; k++) {
+            e[i * s->per + k].node = s->idx[(size_t)i * (size_t)s->per + (size_t)k];
+            e[i * s->per + k].pt   = i;
+            e[i * s->per + k].w    = s->w[(size_t)i * (size_t)s->per + (size_t)k];
+        }
+    }
+    qsort(e, (size_t)ne, sizeof *e, by_node);
+    for (i = 0; i < ne; i++) {
+        if (i == 0 || e[i].node != e[i - 1].node) {
+            (*node)[nn] = e[i].node;
+            (*ptr)[nn]  = i;
+            nn++;
+        }
+        (*pt)[i] = e[i].pt;
+        (*w)[i]  = e[i].w;
+    }
+    (*ptr)[nn] = ne;
+    free(e);
+    return nn;
+}
+
+int wave_snap_take(wave_snap *s, const wave_real *f, const wave_real *f2, int n1p,
+                   int hw, int pass)
+{
+    const int64_t stride = (int64_t)n1p + 2 * hw;
+    int           i1, i2;
+
+    for (i2 = 0; i2 < s->n2; i2++) {
+        const int64_t at = ((int64_t)s->k2 + i2 + hw) * stride + s->k1 + hw;
+
+        for (i1 = 0; i1 < s->n1; i1++) {
+            const size_t t = (size_t)i2 * (size_t)s->n1 + (size_t)i1;
+            /* 0.0 + v is what a receiver's sum makes of a field's
+             * value on its point: the same double, a negative zero
+             * made positive */
+            double       v = 0.0 + (double)f[at + i1];
+
+            if (s->two) v = -0.5 * (v + (0.0 + (double)f2[at + i1]));
+            if (pass == 1) s->prev[t] = v;
+            else s->buf[t] = (wave_real)(pass == 2 ? 0.5 * (s->prev[t] + v) : v);
+        }
+    }
+    return pass == 1 ? 0 : s->put(s->ctx, s->buf, (size_t)s->n1 * (size_t)s->n2);
 }
 
 #ifdef WAVE_X86_CSR

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W9.
+# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W12.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W9.
+the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W12.
 
 W1 holds the tool in a homogeneous medium to the pressure of a line
 source, the 2-D Green's function convolved with the wavelet, which
@@ -21,7 +21,15 @@ nothing returns. W4 swaps a source and a receiver in a heterogeneous
 model. W5 holds the stability limit to this file's own, runs just
 under it and is refused just over it. W6 is the dispersion line, W7
 the linearity and time invariance of the loop, W8 the refusals, each
-leaving no output behind. W9 is the cpu/gpu agreement gate, run when
+leaving no output behind. W10 is the free surface: the method of
+images in closed form and on the grid, the layer beside it,
+reciprocity under it, a point on it, and the stability bound on the
+model mirrored about it. W11 is the velocity receivers and the
+forces: their closed forms in the whole space and under the free
+surface, reciprocity between a volume source and a force and between
+two forces, and the components side by side. W12 holds a wavefield
+snapshot to the receivers on its points, to the bit. W9 is the cpu/gpu
+agreement gate, run when
 the build carries the cuda backend and a card is visible, skipped out
 loud otherwise with the tool's own reason (--require-cuda makes the
 skip a failure, the agreement target's setting); beside it, on every
@@ -60,6 +68,14 @@ MIN_W3  = 1e-1              # what an edge with no layer returns, at least
 TOL_W4  = 1e-4              # reciprocity, of the trace's peak
 TOL_W7  = 1e-4              # linearity, of the gather's peak
 TOL_W9  = 1e-4              # cuda against cpu, of the gather's peak (spec sect. 10)
+TOL_W10I = 1e-2             # the images in closed form, of each trace's peak (W1's)
+TOL_W10G = 1e-4             # the images on the grid, of the gather's peak (rounding)
+TOL_W10L = 1e-3             # what the layer returns beside the surface (W3's)
+MIN_W10L = 1e-1             # what bare edges return beside it, at least
+TOL_W10R = 1e-4             # reciprocity under the surface (W4's)
+TOL_W10S = 1e-5             # the limit a refusal names, against this file's
+TOL_W11C = 1e-2             # velocity and force in closed form, of each trace's peak (W1's)
+TOL_W11R = 1e-4             # reciprocity across the two kinds, of the peak (W4's)
 
 
 def check(name, ok, detail=''):
@@ -164,13 +180,20 @@ class harness:
         return p
 
     def gather(self, args):
-        '''run to a fresh output; the gather as [receiver][sample], and
-        the run's stderr.'''
+        '''run to a fresh output; the gather as [receiver][sample], or
+        [component][receiver][sample] with several, and the run's
+        stderr.'''
         out = self.name('out')
         p   = self.run(args + [f'out={out}', 'pack=y'])
         with self.rsf.open(self.work / out) as f:
             g = np.array(f.array, dtype='=f8').reshape(f.shape)
         return g, p.stderr.decode()
+
+    def header(self, args):
+        '''run to a fresh output; its header's text.'''
+        out = self.name('hdr')
+        self.run(args + [f'out={out}', 'pack=y'])
+        return (self.work / out).read_bytes().split(b'\x0c')[0].decode(errors='replace')
 
 
 ## ---- references, written here from the literature -----------------------
@@ -204,6 +227,32 @@ def line_source(t, r, c, rho, freq, t0, nq=1200):
     y    = 0.5 * ymax * (x[None, :] + 1.0)
     f    = 2.0 * ricker_dt(tau[:, None] - y * y, freq, t0) / np.sqrt(y * y + 2.0 * r / c)
     return rho / (2.0 * np.pi) * 0.5 * ymax[:, 0] * (f * w[None, :]).sum(axis=1)
+
+
+def line_source_dr(t, r, c, freq, t0, nq=1200):
+    '''d/dr of [G * q](r, t), q the ricker, by W1's substitution,
+
+        [G * q] = (1 / 2 pi) int_0^Y 2 q(t - r/c - y^2) / sqrt(y^2 + 2 r/c) dy,
+
+    differentiated in r under the integral. the end point's term
+    carries q at the wavelet's first instant, which is nil. a volume
+    source's velocity is -grad [G * q] and a force's pressure is
+    -d/de [G * F] (spec sect. 8, W11).'''
+    x, w = np.polynomial.legendre.leggauss(nq)
+    tau  = np.maximum(t - r / c, 0.0)
+    ymax = np.sqrt(tau)[:, None]
+    y    = 0.5 * ymax * (x[None, :] + 1.0)
+    s    = tau[:, None] - y * y
+    d    = y * y + 2.0 * r / c
+    f    = 2.0 * (-ricker_dt(s, freq, t0) / c / np.sqrt(d) - ricker(s, freq, t0) / c / d ** 1.5)
+    return 1.0 / (2.0 * np.pi) * 0.5 * ymax[:, 0] * (f * w[None, :]).sum(axis=1)
+
+
+def three_mean(g):
+    '''(g[n-1] + 2 g[n] + g[n+1]) / 4 for n up to the last but one,
+    g[-1] = 0: the two time means of spec sect. 3 (W11).'''
+    before = np.concatenate([np.zeros(g.shape[:-1] + (1,)), g[..., :-2]], axis=-1)
+    return 0.25 * (before + 2.0 * g[..., :-1] + g[..., 1:])
 
 
 def taylor_coef(order):
@@ -600,6 +649,11 @@ def test_w8(h):
         ('a run past mem=',         ok + ['mem=1e-6'],                                     'more than the'),
         ('a parameter it does not have', ok + ['nosuch=1'],                                "no option named 'nosuch'"),
         ('a device it does not know', ok + ['device=gpu'],                                 'device=gpu'),
+        ('a source it does not know', ok + ['source=dipole'],                              'source=dipole is not one of volume, fx, or fz'),
+        ('a component it does not know', ok + ['comp=p,q'],                                'comp=p,q must be a comma list of p, vx and vz'),
+        ('a component twice',       ok + ['comp=vz,p,vz'],                                 'comp=vz,p,vz names vz twice'),
+        ('a velocity on too small a model', [wav, f'vel={h.model(np.full((41, 8), c), dx, dx)}', f'recs={h.table([(100.0, 20.0)])}', 'sx=200', 'sz=20', 'order=8', 'comp=vz'], 'fewer than order=8 plus one on an axis'),
+        ('a force on too small a model', [wav, f'vel={h.model(np.full((41, 8), c), dx, dx)}', f'recs={h.table([(100.0, 20.0)])}', 'sx=200', 'sz=20', 'order=8', 'source=fx'], 'fewer than order=8 plus one on an axis'),
     ]
     for name, args, want in cases:
         out = h.name('refused')
@@ -613,6 +667,383 @@ def test_w8(h):
     check('W8 a wavelet that is not at rest is warned of',
           'switched on with a step' in err and np.isfinite(g).all(), err)
     note(f'W8: {len(cases)} refusals, each with its message and no output left')
+
+
+## ---- W10: the free surface ----------------------------------------------------
+
+def mirror_up(a):
+    '''a model [ix][iz] mirrored about its first row: the rows above
+    the surface are the images of those under it.'''
+    return np.concatenate([a[:, :0:-1], a], axis=1)
+
+
+def w10_images_fixture(h):
+    '''W1's medium under a free surface, a source between nodes, and
+    receivers from within the first cell to 120 m down.'''
+    c, rho = 2000.0, 1300.0
+    dx     = 5.0
+    src    = (600.0, 47.3)
+    ## every receiver lies outside the source's stencil: one 15.6 m
+    ## over it, inside the 8 nodes of order 8, measured the source's
+    ## near field and not the surface (spec sect. 8, W10)
+    recs   = [(900.0, 2.1), (680.3, 31.7), (812.5, 120.0), (701.3, 88.7), (1000.0, 47.3),
+              (450.0, 4.4)]
+    args   = [h.wavelet(2001, 2.5e-4, 12.0, 0.125),
+              f'vel={h.model(np.full((241, 241), c), dx, dx)}',
+              f'den={h.model(np.full((241, 241), rho), dx, dx)}',
+              f'recs={h.table(recs)}', f'sx={src[0]}', f'sz={src[1]}', 'order=8', 'free=y']
+    return args, c, rho, src, recs
+
+
+def w10_layer_fixture(h, ox=0.0, nx=101, nz=61):
+    '''a source 20 m under the surface near the left side, receivers
+    along the first rows under the surface toward the corner and down
+    that side.'''
+    recs = [(100.0, 5.0), (50.0, 5.0), (10.0, 5.0), (30.0, 12.0), (10.0, 100.0),
+            (10.0, 300.0)]
+    return [h.wavelet(801, 1e-3, 10.0, 0.15),
+            f'vel={h.model(np.full((nx, nz), 2000.0), 10.0, 10.0, ox=ox)}',
+            f'recs={h.table(recs)}', 'sx=100', 'sz=20', 'free=y']
+
+
+def test_w10(h):
+    ## the images in closed form: the line source less its image
+    args, c, rho, src, recs = w10_images_fixture(h)
+    g, err = h.gather(args)
+    t      = 2.5e-4 * np.arange(2001)
+    worst  = 0.0
+    for i, (x, z) in enumerate(recs):
+        r1  = np.hypot(x - src[0], z - src[1])
+        r2  = np.hypot(x - src[0], z + src[1])
+        ref = line_source(t, r1, c, rho, 12.0, 0.125) - line_source(t, r2, c, rho, 12.0, 0.125)
+        e   = peak(g[i] - ref) / peak(ref)
+        worst = max(worst, e)
+        check(f'W10 receiver {i + 1} at z={z} m against the source and its image',
+              e < TOL_W10I, f'largest error {e:.3e} of the peak, gate {TOL_W10I:g}')
+    check('W10 the images run says nothing on stderr', err.strip() == '', err)
+    note(f'W10: the images in closed form, largest error {worst:.2e} of each '
+         f'trace\'s peak (gate {TOL_W10I:g})')
+
+    ## the images on the grid: the whole space mirrored about the
+    ## surface, a source and its negative image, the layer all round
+    dx   = 5.0
+    vel  = np.full((161, 81), 2000.0)
+    vel[:, 30:] = 2600.0
+    rho  = np.full((161, 81), 1000.0)
+    rho[:, 30:] = 1800.0
+    sx, sz = 401.7, 0.37 * dx
+    recs = [(300.0, 2.5), (520.3, 7.9), (401.7, 19.0), (650.0, 0.9), (400.0, 200.0)]
+    q    = ricker(5e-4 * np.arange(1201), 15.0, 0.1)
+    q[0] = 0.0
+    free, _ = h.gather([h.traces(q, 5e-4), f'vel={h.model(vel, dx, dx)}',
+                        f'den={h.model(rho, dx, dx)}', f'recs={h.table(recs)}',
+                        f'sx={sx}', f'sz={sz}', 'order=8', 'free=y'])
+    whole, _ = h.gather([h.traces(np.array([q, -q]), 5e-4),
+                         f'vel={h.model(mirror_up(vel), dx, dx, oz=-400.0)}',
+                         f'den={h.model(mirror_up(rho), dx, dx, oz=-400.0)}',
+                         f'recs={h.table(recs)}', f'srcs={h.table([(sx, sz), (sx, -sz)])}',
+                         'order=8'])
+    e = peak(free - whole) / peak(whole)
+    check('W10 the free surface is the whole space with a negative image source',
+          e < TOL_W10G, f'differ by {e:.3e} of the peak, gate {TOL_W10G:g}')
+    near = peak(free[:4]) / peak(whole)
+    check('W10 the receivers near the surface record what the gate compares',
+          near > 1e-2, f'their peak is {near:.3e} of the gather\'s')
+    note(f'W10: the images on the grid, the free surface against the whole space '
+         f'{e:.1e} of the peak (gate {TOL_W10G:g})')
+
+    ## the layer on the other three sides, against a larger model under
+    ## the same surface
+    ref, _  = h.gather(w10_layer_fixture(h, ox=-900.0, nx=281, nz=151))
+    got, _  = h.gather(w10_layer_fixture(h))
+    bare, _ = h.gather(w10_layer_fixture(h) + ['npml=0'])
+    back    = peak(got - ref) / peak(ref)
+    wall    = peak(bare - ref) / peak(ref)
+    check('W10 the layer beside the free surface returns less than the gate',
+          back < TOL_W10L, f'returns {back:.3e} of the reference peak, gate {TOL_W10L:g}')
+    check('W10 bare edges beside the free surface return what the gate would catch',
+          wall > MIN_W10L, f'returns {wall:.3e}, expected more than {MIN_W10L:g}')
+    note(f'W10: the layer beside the surface returns {back:.2e} of the peak '
+         f'({20 * np.log10(back):.0f} dB; gate {TOL_W10L:g}); bare edges {wall:.2f}')
+
+    ## reciprocity under the surface, and a point on it
+    dx       = 10.0
+    vel, rho = hetero_model(121, 101, dx)
+    vfile    = h.model(vel, dx, dx)
+    dfile    = h.model(rho, dx, dx)
+    a, b     = (203.7, 0.37 * dx), (871.9, 618.4)
+    wav      = h.wavelet(2001, 5e-4, 8.0, 1.5 / 8.0)
+    worst    = 0.0
+    for order in (4, 8):
+        base  = [wav, f'vel={vfile}', f'den={dfile}', f'order={order}', 'free=y']
+        ab, _ = h.gather(base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}'])
+        ba, _ = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([a])}'])
+        e = peak(ab - ba) / peak(ab)
+        worst = max(worst, e)
+        check(f'W10 order={order} swapped under the free surface', e < TOL_W10R,
+              f'differ by {e:.3e} of the peak, gate {TOL_W10R:g}')
+    base   = [wav, f'vel={vfile}', f'den={dfile}', 'free=y']
+    on, w1 = h.gather(base + ['sx=500', 'sz=0', f'recs={h.table([b, (300.0, 400.0)])}'])
+    rd, w2 = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}',
+                              f'recs={h.table([(300.0, 0.0), (300.0, 400.0)])}'])
+    check('W10 a source on the surface fires nothing, to the bit',
+          not on.any(), f'peak {peak(on):.3e}')
+    check('W10 a receiver on the surface reads nothing, to the bit',
+          not rd[0].any() and rd[1].any(), f'peak {peak(rd[0]):.3e}')
+    check('W10 a source on the surface is said',
+          '1 of 1 sources and 0 of 2 receivers lie on the free surface' in w1, w1)
+    check('W10 a receiver on the surface is said',
+          '0 of 1 sources and 1 of 2 receivers lie on the free surface' in w2, w2)
+    note(f'W10: reciprocity under the surface {worst:.1e} of the peak '
+         f'(gate {TOL_W10R:g}); a point on it fires and reads zeros')
+
+    ## the stability limit under the surface: the bound on the mirrored
+    ## model, in a homogeneous one and under light top rows
+    c, dx, dz = 2000.0, 10.0, 8.0
+    recs = h.table([(410.0, 240.0), (150.0, 16.0)])
+    vel  = np.full((61, 51), c)
+    rho  = np.full((61, 51), 1000.0)
+    rho[:, :2] = 100.0
+    for name, den in (('a homogeneous model', None), ('light top rows', rho)):
+        for order in (4, 8):
+            lim  = dt_limit_model(order, mirror_up(vel),
+                                  mirror_up(den if den is not None else np.ones_like(vel)), dx, dz)
+            base = [f'vel={h.model(vel, dx, dz)}', f'recs={recs}', 'sx=300', 'sz=12.3',
+                    f'order={order}', 'npml=0', 'free=y']
+            if den is not None:
+                base.append(f'den={h.model(den, dx, dz)}')
+                plain = dt_limit_model(order, vel, den, dx, dz)
+                check(f'W10 order={order} {name}: the mirrored bound is not the plain one',
+                      lim < plain * (1.0 - 1e-3), f'{lim!r} against {plain!r}')
+            else:
+                check(f'W10 order={order} {name}: the limit is the one without the surface',
+                      abs(lim / dt_limit(order, c, dx, dz) - 1.0) < 1e-12)
+            p    = h.run([h.wavelet(101, 1.001 * lim, 15.0, 0.1)] + base +
+                         [f'out={h.name("refused")}'], expect_fail=True)
+            msg  = p.stderr.decode()
+            said = float(msg.split('stability limit ')[1].split(' s')[0]) if 'stability limit ' in msg else 0.0
+            check(f'W10 order={order} {name}: the refusal names the mirrored bound',
+                  p.returncode != 0 and abs(said / lim - 1.0) < TOL_W10S,
+                  f'says {said!r}, this file computes {lim!r}; {msg}')
+            g, _ = h.gather([h.wavelet(6001, 0.99 * lim, 15.0, 0.1)] + base)
+            check(f'W10 order={order} {name}: bounded 1 percent under it', bounded(g),
+                  f'peak {peak(g):.3e}, last quarter {peak(g[..., 4500:]):.3e}')
+    note('W10: the stability limit under the surface is the bound on the mirrored '
+         'model; bounded 1 percent under it, orders 4 and 8')
+
+
+## ---- W11: velocity receivers and forces ------------------------------------
+
+def w11_whole_fixture(h, extra):
+    '''W1's medium, a source at its centre, oblique receivers on and
+    between nodes.'''
+    c, rho = 2000.0, 1300.0
+    recs   = [(900.0, 650.0), (650.0, 852.5), (812.5, 812.5), (701.3, 388.7)]
+    args   = [h.wavelet(2001, 2.5e-4, 12.0, 0.125),
+              f'vel={h.model(np.full((241, 241), c), 5.0, 5.0)}',
+              f'den={h.model(np.full((241, 241), rho), 5.0, 5.0)}',
+              f'recs={h.table(recs)}', 'sx=600', 'sz=600', 'order=8'] + extra
+    return args, c, (600.0, 600.0), recs
+
+
+def w11_mixed_fixture(h, order, free):
+    '''W4's heterogeneous model; a and b between nodes, b on the
+    surface under a free one.'''
+    vel, rho = hetero_model(121, 101, 10.0)
+    a  = (203.7, 151.2)
+    b  = (871.9, 0.0) if free else (871.9, 618.4)
+    base = [h.wavelet(2001, 5e-4, 8.0, 1.5 / 8.0), f'vel={h.model(vel, 10.0, 10.0)}',
+            f'den={h.model(rho, 10.0, 10.0)}', f'order={order}'] + (['free=y'] if free else [])
+    return base, a, b
+
+
+def test_w11(h):
+    t = 2.5e-4 * np.arange(2001)
+    ## in closed form: a volume source's velocity, a force's pressure
+    worst = 0.0
+    args, c, src, recs = w11_whole_fixture(h, ['comp=vx,vz'])
+    g, _ = h.gather(args)
+    for i, (x, z) in enumerate(recs):
+        r  = np.hypot(x - src[0], z - src[1])
+        dr = line_source_dr(t, r, c, 12.0, 0.125)
+        for k, (name, ref) in enumerate((('vx', -(x - src[0]) / r * dr),
+                                         ('vz', -(z - src[1]) / r * dr))):
+            e = peak(g[k, i] - ref) / peak(ref)
+            worst = max(worst, e)
+            check(f'W11 {name} of a volume source at receiver {i + 1} in closed form',
+                  e < TOL_W11C, f'largest error {e:.3e} of the peak, gate {TOL_W11C:g}')
+    for force, axis in (('fx', 0), ('fz', 1)):
+        args, c, src, recs = w11_whole_fixture(h, [f'source={force}'])
+        g, _ = h.gather(args)
+        for i, (x, z) in enumerate(recs):
+            r   = np.hypot(x - src[0], z - src[1])
+            ref = -((x, z)[axis] - src[axis]) / r * line_source_dr(t, r, c, 12.0, 0.125)
+            e   = peak(g[i] - ref) / peak(ref)
+            worst = max(worst, e)
+            check(f'W11 p of a force {force} at receiver {i + 1} in closed form',
+                  e < TOL_W11C, f'largest error {e:.3e} of the peak, gate {TOL_W11C:g}')
+    note(f'W11: a volume source\'s velocity and a force\'s pressure in closed form, '
+         f'largest error {worst:.2e} of each trace\'s peak (gate {TOL_W11C:g})')
+
+    ## under the free surface: the source less its image, v_z on the surface
+    args, c, rho, src, _ = w10_images_fixture(h)
+    recs = [(900.0, 0.0), (900.0, 2.1), (680.3, 31.7), (812.5, 120.0), (1000.0, 47.3)]
+    args = [a for a in args if not a.startswith('recs=')] + [f'recs={h.table(recs)}',
+                                                             'comp=vx,vz']
+    g, _ = h.gather(args)
+    worst = 0.0
+    for i, (x, z) in enumerate(recs):
+        r1, r2 = np.hypot(x - src[0], z - src[1]), np.hypot(x - src[0], z + src[1])
+        d1, d2 = line_source_dr(t, r1, c, 12.0, 0.125), line_source_dr(t, r2, c, 12.0, 0.125)
+        refs   = (-(x - src[0]) / r1 * d1 + (x - src[0]) / r2 * d2,
+                  -(z - src[1]) / r1 * d1 + (z + src[1]) / r2 * d2)
+        for k, name in enumerate(('vx', 'vz')):
+            if z == 0.0 and name == 'vx':
+                check('W11 vx on the free surface reads nothing, to the bit',
+                      not g[k, i].any(), f'peak {peak(g[k, i]):.3e}')
+                continue
+            e = peak(g[k, i] - refs[k]) / peak(refs[k])
+            worst = max(worst, e)
+            check(f'W11 {name} under the free surface at z={z} m against the source and its image',
+                  e < TOL_W11C, f'largest error {e:.3e} of the peak, gate {TOL_W11C:g}')
+    note(f'W11: the velocity under the free surface, v_z on it included, largest '
+         f'error {worst:.2e} of each trace\'s peak (gate {TOL_W11C:g})')
+
+    ## reciprocity across the two kinds, and between two forces
+    worst = 0.0
+    for order, free in ((4, False), (8, False), (8, True)):
+        base, a, b = w11_mixed_fixture(h, order, free)
+        where = ' under the free surface, b on it' if free else ''
+        for comp, force in (('vz', 'fz'), ('vx', 'fx')):
+            if free and comp == 'vx':
+                continue
+            g1, _ = h.gather(base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}',
+                                     f'comp={comp}'])
+            g2, _ = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([a])}',
+                                     f'source={force}'])
+            e = peak(g1[..., :-1] + three_mean(g2)) / peak(g1)
+            worst = max(worst, e)
+            check(f'W11 order={order}{where}: a volume source read as {comp} is a force '
+                  f'{force} read as p, by the three-sample mean',
+                  e < TOL_W11R, f'differ by {e:.3e} of the peak, gate {TOL_W11R:g}')
+        if not free:
+            g1, _ = h.gather(base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}',
+                                     'source=fz', 'comp=vx'])
+            g2, _ = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([a])}',
+                                     'source=fx', 'comp=vz'])
+            e = peak(g1 - g2) / peak(g1)
+            worst = max(worst, e)
+            check(f'W11 order={order}: fz read as vx is fx read as vz, swapped',
+                  e < TOL_W11R, f'differ by {e:.3e} of the peak, gate {TOL_W11R:g}')
+    note(f'W11: reciprocity across the two kinds and between two forces, '
+         f'{worst:.1e} of the peak (gate {TOL_W11R:g})')
+
+    ## the components side by side, and jt=
+    base, a, b = w11_mixed_fixture(h, 6, False)
+    one  = base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b, (333.3, 444.4)])}']
+    all3, _ = h.gather(one + ['comp=p,vx,vz'])
+    each = [h.gather(one + [f'comp={k}'])[0] for k in ('p', 'vx', 'vz')]
+    check('W11 comp=p,vx,vz is the three side by side, bit for bit',
+          all(np.array_equal(all3[k], each[k]) for k in range(3)))
+    rev, _ = h.gather(one + ['comp=vz,p'])
+    check('W11 the components are in the order comp= names them',
+          np.array_equal(rev[0], each[2]) and np.array_equal(rev[1], each[0]))
+    vj, _ = h.gather(one + ['comp=vz', 'jt=7'])
+    check('W11 jt= keeps every jt-th velocity sample exactly',
+          np.array_equal(vj, each[2][:, ::7]), f'shapes {vj.shape} {each[2][:, ::7].shape}')
+    text = h.header(one + ['comp=p,vx,vz'])
+    check('W11 the header names the components and axis 3',
+          'acoustic2d_comp="p,vx,vz"' in text and 'n3=3' in text and 'Component' in text, text)
+    text = h.header(one + ['comp=vz'])
+    check('W11 one component writes no axis 3', 'n3=' not in text and
+          'acoustic2d_comp="vz"' in text, text)
+    note('W11: the components side by side and in their order, bit for bit; jt= exact')
+
+
+## ---- W12: wavefield snapshots ---------------------------------------------------
+
+def snap_points(comp, free, nx, nz, dx):
+    '''points of a component's grid: inside, at the left and bottom
+    edges of the model, and just under the top.'''
+    sx = 0.5 * dx if comp == 'vx' else 0.0
+    sz = 0.5 * dx if comp == 'vz' else 0.0
+    top = 0.0 if free else dx
+    return [(sx + 20 * dx, sz + 15 * dx), (sx, sz + 9 * dx), (sx + 7 * dx, sz + (nz - 2) * dx),
+            (sx + 31 * dx, sz + top), (sx + 44 * dx, sz + dx)]
+
+
+def w12_run(h, comp, free, extra, nx=61, nz=41, dx=10.0):
+    '''W4's model, a volume source, receivers on the component's points
+    and its snapshots; the gather, the snapshots [snap][x][z], the
+    snapshot file's header text, and the receivers' grid indices.'''
+    vel, rho = hetero_model(nx, nz, dx)
+    pts  = snap_points(comp, free, nx, nz, dx)
+    snap = h.name('snap')
+    args = [h.wavelet(601, 5e-4, 10.0, 0.15), f'vel={h.model(vel, dx, dx)}',
+            f'den={h.model(rho, dx, dx)}', 'sx=203.7', 'sz=151.2', f'recs={h.table(pts)}',
+            f'comp={comp}', f'snapcomp={comp}', f'free={"y" if free else "n"}',
+            'order=6'] + extra
+    g, _ = h.gather(args + [f'snapout={snap}'])
+    with h.rsf.open(h.work / snap) as f:
+        sn = np.array(f.array, dtype='=f4').reshape(f.shape)
+    text = (h.work / snap).read_bytes().split(b'\x0c')[0].decode(errors='replace')
+    idx  = [(int(round((x - (0.5 * dx if comp == 'vx' else 0.0)) / dx)),
+             int(round((z - (0.5 * dx if comp == 'vz' else 0.0)) / dx))) for x, z in pts]
+    return args, np.asarray(g, dtype='=f4'), sn, text, idx
+
+
+def test_w12(h):
+    for comp in ('p', 'vx', 'vz'):
+        for free in (False, True):
+            where = ' under a free surface' if free else ''
+            args, g, sn, text, idx = w12_run(h, comp, free, ['jt=3', 'jsnap=3'])
+            same = all(np.array_equal(g[i], sn[:, i2, i1]) for i, (i2, i1) in enumerate(idx))
+            check(f'W12 {comp}{where}: each receiver is the snapshots at its point, to the bit',
+                  same and sn.shape[0] == g.shape[-1],
+                  f'shapes {g.shape} {sn.shape}; ' + ', '.join(
+                      f'{peak(g[i] - sn[:, i2, i1]):.2e}' for i, (i2, i1) in enumerate(idx)))
+            n1 = 41 - (1 if comp == 'vz' else 0)
+            n2 = 61 - (1 if comp == 'vx' else 0)
+            want = [f'n1={n1}', f'n2={n2}', 'n3=201', 'd3=0.0015',
+                    f'o1={5 if comp == "vz" else 0}', f'o2={5 if comp == "vx" else 0}',
+                    f'acoustic2d_snapcomp="{comp}"']
+            check(f'W12 {comp}{where}: the snapshot file\'s axes', all(w in text for w in want),
+                  text)
+            plain, _ = h.gather([a for a in args if not a.startswith('snapcomp=')])
+            check(f'W12 {comp}{where}: snapout= leaves the gather as it was, bit for bit',
+                  np.array_equal(np.asarray(plain, dtype='=f4'), g))
+        ## jsnap= apart from jt=
+        args, g, sn, _, idx = w12_run(h, comp, True, ['jt=1', 'jsnap=4'])
+        check(f'W12 {comp}: jsnap=4 takes every fourth sample of the full trace, bit for bit',
+              all(np.array_equal(g[i][::4], sn[:, i2, i1]) for i, (i2, i1) in enumerate(idx)))
+    ## the refusals, and the memory the snapshots take
+    base = [a for a in w12_run(h, 'vz', False, [])[0] if not a.startswith('snapcomp=')]
+    for name, extra, want in (('a component it does not have', ['snapcomp=sxx'],
+                               'snapcomp=sxx is not one of p, vx, or vz'),
+                              ('jsnap= under 1', ['jsnap=0'], 'jsnap=0 must be at least 1')):
+        out = h.name('refused')
+        snap = h.name('snap')
+        p   = h.run(base + extra + [f'snapout={snap}', f'out={out}'], expect_fail=True)
+        msg = p.stderr.decode()
+        check(f'W12 {name} is refused', p.returncode != 0 and want in msg, msg)
+        check(f'W12 {name} leaves no output', not (h.work / out).exists() and
+              not (h.work / snap).exists())
+    said = []
+    for extra in ([], ['snapcomp=vz', f'snapout={h.name("snap")}']):
+        p = h.run(base + extra + ['mem=1e-9', f'out={h.name("refused")}'], expect_fail=True)
+        msg = p.stderr.decode()
+        said.append(float(msg.split('holds ')[1].split(' GB')[0]) if 'holds ' in msg else 0.0)
+    ## the need is printed to three figures: half a unit of the third
+    ## figure of each is what the difference can be off by
+    grow = (said[1] - said[0]) * 1073741824.0
+    tol  = 0.005 * (said[0] + said[1]) * 1073741824.0 + 1.0
+    check('W12 the snapshots\' memory is in the need against mem=',
+          abs(grow - 40 * 61 * 12) < tol,
+          f'the need grew by {grow:.0f} bytes, a snapshot of vz and its level are '
+          f'{40 * 61 * 12}, to {tol:.0f}')
+    note('W12: every receiver on a grid point is the snapshots there, to the bit, for p, '
+         'vx and vz, with and without the free surface; jsnap= apart from jt=, the axes, '
+         'the gather unchanged, the refusals')
 
 
 ## ---- W9: the device story, and the cpu/gpu agreement gate ------------------
@@ -677,6 +1108,20 @@ def agree(h, name, args):
     return e
 
 
+def agree_snap(h, name, args):
+    '''one fixture's snapshots on the cpu with denormal numbers kept
+    and on the card: the same bytes (spec sect. 10, W12).'''
+    got = []
+    for dev in (['device=cpu', 'flush=n'], ['device=cuda']):
+        snap = h.name('snap')
+        h.gather(args + dev + [f'snapout={snap}'])
+        with h.rsf.open(h.work / snap) as f:
+            got.append(np.array(f.array, dtype='=f4'))
+    check(f'W9 {name}: the card and the cpu under flush=n write the same snapshots',
+          got[0].shape == got[1].shape and np.array_equal(got[0], got[1]),
+          f'{int((got[0] != got[1]).sum())} of {got[0].size} samples differ')
+
+
 def test_w9(h):
     test_device(h)
     if not h.card:
@@ -720,6 +1165,37 @@ def test_w9(h):
             f'recs={h.table([(700.0, 600.0), (333.3, 444.4), (100.0, 50.0)])}',
             'order=6', 'jt=3']
     worst['many sources'] = agree(h, 'twelve sources sharing nodes, jt=3', many)
+    ## W10's fixtures: the free surface's images, the layer beside it,
+    ## and reciprocity under it
+    worst['W10 images'] = agree(h, "W10's images", w10_images_fixture(h)[0])
+    worst['W10 layer'] = agree(h, "W10's layer beside the surface", w10_layer_fixture(h))
+    for order in (4, 8):
+        w10 = [h.wavelet(2001, 5e-4, 8.0, 1.5 / 8.0), f'vel={h.model(vel, 10.0, 10.0)}',
+               f'den={h.model(rho, 10.0, 10.0)}', f'order={order}', 'free=y']
+        worst[f'W10 order {order}'] = max(
+            agree(h, f"W10's reciprocity, order={order}, a to b",
+                  w10 + [f'sx={a[0]}', 'sz=3.7', f'recs={h.table([b])}']),
+            agree(h, f"W10's reciprocity, order={order}, b to a",
+                  w10 + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([(a[0], 3.7)])}']))
+    ## W11's fixtures: velocities and forces, in the whole space and
+    ## under the free surface
+    worst['W11 velocity'] = agree(h, "W11's velocity of a volume source",
+                                  w11_whole_fixture(h, ['comp=p,vx,vz', 'jt=3'])[0])
+    worst['W11 force'] = agree(h, "W11's pressure of a force fz",
+                               w11_whole_fixture(h, ['source=fz', 'comp=vz,p'])[0])
+    for free in (False, True):
+        base, a2, b2 = w11_mixed_fixture(h, 8, free)
+        worst[f'W11 mixed{" free" if free else ""}'] = max(
+            agree(h, f"W11's volume source read as vz{', free' if free else ''}",
+                  base + [f'sx={a2[0]}', f'sz={a2[1]}', f'recs={h.table([b2])}', 'comp=vz']),
+            agree(h, f"W11's force fz read as p{', free' if free else ''}",
+                  base + [f'sx={b2[0]}', f'sz={b2[1]}', f'recs={h.table([a2])}',
+                          'source=fz']))
+    ## W12's snapshots: p at the nodes, vz as a mean of two levels,
+    ## under the free surface
+    for comp in ('p', 'vz'):
+        agree_snap(h, f"W12's snapshots of {comp}",
+                   [a for a in w12_run(h, comp, True, ['jt=3', 'jsnap=3'])[0]])
     ## the card repeats itself to the bit
     g1, _ = h.gather(many + ['device=cuda'])
     g2, _ = h.gather(many + ['device=cuda'])
@@ -730,7 +1206,8 @@ def test_w9(h):
 
 GATES = [('W1', test_w1), ('W2', test_w2), ('W3', test_w3), ('W4', test_w4),
          ('W5', test_w5), ('W6', test_w6), ('W7', test_w7), ('W7', test_w7_header),
-         ('W8', test_w8), ('W9', test_w9)]
+         ('W8', test_w8), ('W9', test_w9), ('W10', test_w10), ('W11', test_w11),
+         ('W12', test_w12)]
 
 
 def main():

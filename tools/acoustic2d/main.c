@@ -34,6 +34,38 @@
 #define FMAX_FRAC  0.01     /* f_max: the spectrum at 1 percent of its peak */
 #define REST_FRAC  1e-3     /* a first sample past this is not at rest */
 
+/* the files a build writes: float, or double from the double build,
+ * which then writes its gathers and snapshots as it computed them
+ * (spec sect. 3) */
+#ifdef WAVE_DOUBLE
+#define WAVE_WRITE  gb_write_doubles
+#define WAVE_FORMAT GB_NATIVE_DOUBLE
+#else
+#define WAVE_WRITE  gb_write_floats
+#define WAVE_FORMAT GB_NATIVE_FLOAT
+#endif
+
+/* the double build says so in every file it writes (spec sect. 3) */
+static int real_key(gb_file *f, gb_error *e)
+{
+#ifdef WAVE_DOUBLE
+    return gb_put_string(f, "acoustic2d_real", "double", e);
+#else
+    (void)f;
+    (void)e;
+    return 0;
+#endif
+}
+
+/* a snapshot written as it is taken (spec sect. 7) */
+static int snap_put(void *ctx, const wave_real *buf, size_t n)
+{
+    gb_error e;
+
+    gb_error_clear(&e);
+    return WAVE_WRITE((gb_file *)ctx, buf, n, &e) < 0 ? -1 : 0;
+}
+
 static int fail_msg(const char *msg)
 {
     fprintf(stderr, PROG ": %s\n", msg);
@@ -48,6 +80,58 @@ static int inside(const wave_grid *g, double x, double z)
 
     return x >= g->o2 - ex && x <= g->o2 + (g->n2 - 1) * g->d2 + ex &&
            z >= g->o1 - ez && z <= g->o1 + (g->n1 - 1) * g->d1 + ez;
+}
+
+/* comp=: a comma list of p, vx and vz, each at most once, into
+ * j->comp in its order; names, the list as the header gives it back.
+ * 0, or 1 when refused, the message said */
+static int parse_comp(const char *list, acoustic2d_job *j, char *names, size_t nn)
+{
+    static const char *const known[] = { "p", "vx", "vz" };
+    const char *at = list;
+    size_t      used = 0;
+    int         k, i;
+
+    j->ncomp = 0;
+    names[0] = '\0';
+    for (;;) {
+        const char *end = strchr(at, ',');
+        size_t      len = end != NULL ? (size_t)(end - at) : strlen(at);
+
+        for (k = 0; k < 3; k++) {
+            if (strlen(known[k]) == len && strncmp(at, known[k], len) == 0) break;
+        }
+        if (k == 3 || j->ncomp == ACOUSTIC2D_NCOMP_MAX) {
+            fprintf(stderr, PROG ": comp=%s must be a comma list of p, vx and "
+                    "vz, each at most once\n", list);
+            return 1;
+        }
+        for (i = 0; i < j->ncomp; i++) {
+            if (j->comp[i] == k) {
+                fprintf(stderr, PROG ": comp=%s names %s twice; each of p, vx "
+                        "and vz at most once\n", list, known[k]);
+                return 1;
+            }
+        }
+        j->comp[j->ncomp++] = k;
+        used += (size_t)snprintf(names + used, nn - used, "%s%s",
+                                 j->ncomp > 1 ? "," : "", known[k]);
+        if (end == NULL) break;
+        at = end + 1;
+    }
+    return 0;
+}
+
+/* the points of a table on the top of the model, within a millionth
+ * of a cell: under a free surface the pressure there is zero */
+static int on_top(const wave_grid *g, const double *xz, int n)
+{
+    int i, k = 0;
+
+    for (i = 0; i < n; i++) {
+        if (fabs(xz[2 * i + 1] - g->o1) <= 1e-6 * g->d1) k++;
+    }
+    return k;
 }
 
 static int check_points(const wave_grid *g, const double *xz, int n,
@@ -73,18 +157,21 @@ int gb_tool_acoustic2d(int argc, char **argv)
     gb_args         a;
     gb_error        e;
     gb_device       dev;
-    gb_file        *in = NULL, *out = NULL, *fv = NULL, *fd = NULL;
+    gb_file        *in = NULL, *out = NULL, *fv = NULL, *fd = NULL, *sf = NULL;
+    wave_snap       sn;
+    const char     *snapath, *snapcomp;
     acoustic2d_job  j;
     acoustic2d_plan p;
     wave_grid       gd;
     gb_axis         ax;
-    float          *wav = NULL, *vel = NULL, *den = NULL, *gather = NULL;
+    float          *wav = NULL, *vel = NULL, *den = NULL;
+    wave_real      *gather = NULL;
     double         *sxz = NULL, *rxz = NULL;
-    const char     *vpath, *dpath, *spath, *rpath;
+    const char     *vpath, *dpath, *spath, *rpath, *src, *comp;
     double          fpeak = 0.0, fmax = 0.0, wmax = 0.0, o1, kh, eps;
     int64_t         budget, need, total;
     int             have_plan = 0, have_xz, nto, i, cuda = 0, rc = 0;
-    char            msg[256];
+    char            msg[256], names[16];
 
     gb_error_clear(&e);
     memset(&j, 0, sizeof j);
@@ -126,6 +213,11 @@ int gb_tool_acoustic2d(int argc, char **argv)
     j.pmlr  = gbcli_float(&a, "pmlr",  1e-6);
     j.jt    = gbcli_int  (&a, "jt",    1);
     j.flush = gbcli_bool (&a, "flush", 1);
+    j.free  = gbcli_bool (&a, "free",  0);
+    src     = gbcli_str  (&a, "source", "volume");
+    comp    = gbcli_str  (&a, "comp",   "p");
+    snapath = gbcli_str  (&a, "snapout", NULL);
+    snapcomp = gbcli_str (&a, "snapcomp", "p");
     have_xz = gbcli_has(&a, "sx") || gbcli_has(&a, "sz");
 
     if (vpath == NULL) {
@@ -145,6 +237,15 @@ int gb_tool_acoustic2d(int argc, char **argv)
         rc = fail_msg("sx= and sz= go together");
         goto done;
     }
+    if (strcmp(src, "volume") == 0)  j.source = ACOUSTIC2D_VOLUME;
+    else if (strcmp(src, "fx") == 0) j.source = ACOUSTIC2D_FX;
+    else if (strcmp(src, "fz") == 0) j.source = ACOUSTIC2D_FZ;
+    else {
+        fprintf(stderr, PROG ": source=%s is not volume, fx or fz\n", src);
+        rc = 1;
+        goto done;
+    }
+    if (parse_comp(comp, &j, names, sizeof names) != 0) { rc = 1; goto done; }
     if (j.order < 2 || j.order > WAVEFD_ORDER_MAX || j.order % 2 != 0) {
         fprintf(stderr, PROG ": order=%d must be even, from 2 to %d\n",
                 j.order, WAVEFD_ORDER_MAX);
@@ -163,6 +264,17 @@ int gb_tool_acoustic2d(int argc, char **argv)
     }
     if (j.jt < 1) {
         fprintf(stderr, PROG ": jt=%d must be at least 1\n", j.jt);
+        rc = 1;
+        goto done;
+    }
+    /* the snapshots (spec sect. 7): one component every jsnap-th step */
+    memset(&sn, 0, sizeof sn);
+    j.snap     = snapath != NULL;
+    j.snapcomp = strcmp(snapcomp, "vx") == 0 ? ACOUSTIC2D_VX :
+                 strcmp(snapcomp, "vz") == 0 ? ACOUSTIC2D_VZ : ACOUSTIC2D_P;
+    sn.jsnap   = gbcli_int(&a, "jsnap", j.jt);
+    if (sn.jsnap < 1) {
+        fprintf(stderr, PROG ": jsnap=%d must be at least 1\n", sn.jsnap);
         rc = 1;
         goto done;
     }
@@ -207,6 +319,16 @@ int gb_tool_acoustic2d(int argc, char **argv)
     if (j.grid.n1 < j.order || j.grid.n2 < j.order) {
         fprintf(stderr, PROG ": the model is %d by %d nodes, fewer than "
                 "order=%d on an axis\n", j.grid.n1, j.grid.n2, j.order);
+        rc = 1;
+        goto done;
+    }
+    /* a velocity grid holds one point fewer than the nodes */
+    for (i = 0; i < j.ncomp; i++) if (j.comp[i] != ACOUSTIC2D_P) break;
+    if ((i < j.ncomp || j.source != ACOUSTIC2D_VOLUME) &&
+        (j.grid.n1 < j.order + 1 || j.grid.n2 < j.order + 1)) {
+        fprintf(stderr, PROG ": the model is %d by %d nodes, fewer than "
+                "order=%d plus one on an axis, which a force or a velocity "
+                "component needs\n", j.grid.n1, j.grid.n2, j.order);
         rc = 1;
         goto done;
     }
@@ -293,12 +415,19 @@ int gb_tool_acoustic2d(int argc, char **argv)
         goto done;
     }
     have_plan = 1;
+    if (j.snap) acoustic2d_snap_shape(&j, j.snapcomp, &sn);
 
     if (a.verbose) {
         fprintf(stderr, PROG ": %d by %d nodes with the layer, order=%d, "
                 "d1=%.6g s of a limit %.6g s; the wavelet peaks at %.6g Hz "
                 "and reaches %.6g Hz; velocities %.6g to %.6g m/s\n",
                 p.nz, p.nx, j.order, j.dt, p.dtmax, fpeak, fmax, p.cmin, p.cmax);
+        if (j.snap)
+            fprintf(stderr, PROG ": snapout= takes %d snapshots of %s, %d by %d "
+                    "points, %.3g GB on disk and %.3g GB in memory\n",
+                    (j.nt - 1) / sn.jsnap + 1, snapcomp, sn.n1, sn.n2,
+                    4.0 * sn.n1 * sn.n2 * ((j.nt - 1) / sn.jsnap + 1) / 1073741824.0,
+                    (sn.mean ? 12.0 : 4.0) * sn.n1 * sn.n2 / 1073741824.0);
     }
     /* stability: refused, with the limit (spec sect. 6) */
     if (j.dt > p.dtmax) {
@@ -326,6 +455,26 @@ int gb_tool_acoustic2d(int argc, char **argv)
                 2.0 * 3.14159265358979323846 / kh, p.cmin, fmax, j.order,
                 100.0 * eps);
     }
+    /* points on a free surface fire and read nothing (spec sect. 6): a
+     * volume source or a force along x, and p or vx; a force along z
+     * and vz do */
+    if (j.free) {
+        int       pvx = 0, ks, kr;
+
+        for (i = 0; i < j.ncomp; i++) if (j.comp[i] != ACOUSTIC2D_VZ) pvx = 1;
+        ks = j.source != ACOUSTIC2D_FZ ? on_top(&j.grid, sxz, j.nsrc) : 0;
+        kr = pvx ? on_top(&j.grid, rxz, j.nrec) : 0;
+
+        if (ks > 0 || kr > 0) {
+            fprintf(stderr, PROG ": %d of %d sources and %d of %d receivers "
+                    "lie on the free surface z=%g, where the pressure is "
+                    "zero: they fire and read nothing (a source=volume or "
+                    "fx there, p or vx read there); a point under it, "
+                    "however shallow, does, and so do fz and vz on it\n",
+                    ks, j.nsrc, kr, j.nrec,
+                    j.grid.o1);
+        }
+    }
     /* a wavelet that is switched on with a step */
     for (i = 0; i < j.nwtr; i++) {
         if (fabs((double)wav[(size_t)i * (size_t)j.nt]) > REST_FRAC * wmax) {
@@ -337,7 +486,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
         }
     }
 
-    gather = malloc((size_t)j.nrec * (size_t)nto * sizeof *gather);
+    gather = malloc((size_t)j.ncomp * (size_t)j.nrec * (size_t)nto * sizeof *gather);
     if (gather == NULL) { rc = fail_msg("out of memory"); goto done; }
 
     out = gbcli_open_output(&a, 1, &e);
@@ -351,10 +500,48 @@ int gb_tool_acoustic2d(int argc, char **argv)
     ax.d = j.dt * (double)j.jt;
     if (gb_axis_set(out, 1, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
     ax.n = j.nrec; ax.d = 1.0; ax.o = 0.0; ax.label = "Receiver"; ax.unit = "";
-    if (gb_axis_set(out, 2, ax, &e) != 0 ||
-        gb_format_set(out, GB_NATIVE_FLOAT, &e) != 0) {
+    if (gb_axis_set(out, 2, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
+    if (j.ncomp > 1) {
+        ax.n = j.ncomp; ax.label = "Component";
+        if (gb_axis_set(out, 3, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
+    }
+    if (gb_format_set(out, WAVE_FORMAT, &e) != 0 ||
+        gb_put_string(out, "acoustic2d_comp", names, &e) != 0 ||
+        real_key(out, &e) != 0) {
         rc = gbcli_fail(PROG, &e);
         goto done;
+    }
+
+    /* the snapshots' file, described before the run writes into it */
+    if (j.snap) {
+        gb_axis az = gb_axis_get(fv, 1), axx = gb_axis_get(fv, 2), at = gb_axis_get(in, 1);
+
+        az.n  = sn.n1;
+        az.o  = j.grid.o1 + (sn.comp == ACOUSTIC2D_VZ ? 0.5 * j.grid.d1 : 0.0);
+        axx.n = sn.n2;
+        axx.o = j.grid.o2 + (sn.comp == ACOUSTIC2D_VX ? 0.5 * j.grid.d2 : 0.0);
+        at.n  = (j.nt - 1) / sn.jsnap + 1;
+        at.d  = j.dt * (double)sn.jsnap;
+        sn.buf  = malloc((size_t)sn.n1 * (size_t)sn.n2 * sizeof *sn.buf);
+        sn.prev = sn.mean ? malloc((size_t)sn.n1 * (size_t)sn.n2 * sizeof *sn.prev) : NULL;
+        if (sn.buf == NULL || (sn.mean && sn.prev == NULL)) {
+            rc = fail_msg("out of memory");
+            goto done;
+        }
+        sf = gb_open_write(snapath, &e);
+        if (sf == NULL ||
+            gbcli_stamp(sf, gb_tool_find(PROG), &a, 1, &e) != 0 ||
+            gb_axis_set(sf, 1, az, &e) != 0 || gb_axis_set(sf, 2, axx, &e) != 0 ||
+            gb_axis_set(sf, 3, at, &e) != 0 ||
+            gb_format_set(sf, WAVE_FORMAT, &e) != 0 ||
+            gb_put_string(sf, "acoustic2d_snapcomp", snapcomp, &e) != 0 ||
+            real_key(sf, &e) != 0) {
+            rc = gbcli_fail(PROG, &e);
+            goto done;
+        }
+        sn.put = snap_put;
+        sn.ctx = sf;
+        p.snap = &sn;
     }
 
 #ifdef GB_WITH_CUDA
@@ -367,7 +554,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
         rc = fail_msg(msg);
         goto done;
     }
-    if (gb_write_floats(out, gather, (size_t)j.nrec * (size_t)nto, &e) < 0) {
+    if (WAVE_WRITE(out, gather, (size_t)j.ncomp * (size_t)j.nrec * (size_t)nto, &e) < 0) {
         rc = gbcli_fail(PROG, &e);
         goto done;
     }
@@ -383,6 +570,12 @@ done:
     if (in != NULL) gb_close(in, &e);
     if (fv != NULL) gb_close(fv, &e);
     if (fd != NULL) gb_close(fd, &e);
+    free(sn.buf);
+    free(sn.prev);
+    if (sf != NULL) {
+        if (rc != 0) gb_discard(sf);
+        if (gb_close(sf, &e) != 0 && rc == 0) rc = gbcli_fail(PROG, &e);
+    }
     if (out != NULL) {
         if (rc != 0) gb_discard(out);
         if (gb_close(out, &e) != 0 && rc == 0) rc = gbcli_fail(PROG, &e);

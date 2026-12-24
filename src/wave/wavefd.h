@@ -28,8 +28,14 @@ extern "C" {
 
 enum { WAVEFD_ORDER_MAX = 16, WAVEFD_HW_MAX = 8 };
 
-/* the field type of the time loops (spec sect. 3, precision) */
+/* the field type of the time loops (spec sect. 3, precision): single,
+ * or double in the cpu build make WAVE_DOUBLE=1 makes, whose gathers
+ * and snapshots are then written in double too */
+#ifdef WAVE_DOUBLE
+typedef double wave_real;
+#else
 typedef float wave_real;
+#endif
 
 /* the taylor weights c_1..c_M of a staggered first derivative of
  * order 2M (spec sect. 3) into c[0..M-1]; returns M, or -1 when
@@ -81,12 +87,67 @@ typedef struct {
  * with a halo of hw cells (a field's element (i2, i1) is at
  * (i2 + hw) * (n1 + 2 hw) + (i1 + hw)): xi1[i], xi2[i] the positions
  * in grid units along axes 1 and 2, sh1, sh2 the offset of the field
- * from the nodes (0 or 0.5), npts the points per axis. returns 0, or
- * -1 out of memory */
+ * from the nodes (0 or 0.5), m1, m2 the points the field holds along
+ * each axis (the nodes, or one fewer for a field at the half points
+ * between them), which the stencil stays inside, npts the points per
+ * axis. returns 0, or -1 out of memory */
 int  wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
                        const double *xi2, double sh1, double sh2,
-                       int n1, int n2, int hw, int npts);
+                       int n1, int m1, int m2, int hw, int npts);
+
+/* the same table under a free surface on node row 0 of axis 1
+ * (acoustic2d spec sect. 4): along axis 1 the stencil is not moved
+ * down at the top but reaches above row 0, as a point's in the whole
+ * space would, and what it reaches there is folded onto the mirror
+ * point with the sign par, -1 for a field odd about the surface and
+ * +1 for one even about it. the mirror of point k of a field offset
+ * sh1 is -k - 2 sh1; a point that is its own mirror (node 0) keeps
+ * its weight when the field is even and takes 0 when it is odd. a
+ * folded stencil covers points 0 .. npts - 1, so needs m1 >= npts.
+ * par = 0 is wave_stencil_make */
+int  wave_stencil_make_fold(wave_stencil *s, int npt, const double *xi1,
+                            const double *xi2, double sh1, double sh2,
+                            int n1, int m1, int m2, int hw, int npts, int par);
 void wave_stencil_free(wave_stencil *s);
+
+/* a table laid out by node, for a backend that gives every node one
+ * thread so that two points whose stencils share a node do not race:
+ * the entries sorted by node, the points kept in turn within a node,
+ * which is the order a loop over the points adds them in. node is
+ * [nnode], ptr [nnode + 1] (node t owns entries ptr[t] .. ptr[t+1] -
+ * 1), pt and w [npt * per] (an entry's point and weight). returns the
+ * node count, or -1 out of memory; the caller frees the four */
+int  wave_stencil_by_node(const wave_stencil *s, int64_t **node, int **ptr,
+                          int **pt, float **w);
+
+/* a wavefield snapshot (acoustic2d spec sect. 7): one component's
+ * points within the model, n1 along axis 1 from point k1 of the
+ * padded field and n2 along axis 2 from point k2, written every
+ * jsnap-th step through put as it is taken. a sample is what a
+ * receiver on that point records: the field's value, -1/2 of the sum
+ * of two fields for p (two), or the mean of two half levels (mean),
+ * each in double as a receiver's sum takes it */
+typedef int (*wave_snap_put)(void *ctx, const wave_real *buf, size_t n);
+
+typedef struct {
+    int           n1, n2;       /* points of one snapshot */
+    int           k1, k2;       /* its first point in the padded field */
+    int           jsnap;        /* every jsnap-th step */
+    int           comp;         /* the tool's component */
+    int           mean;         /* the mean of two half levels */
+    int           two;          /* p: -1/2 of the sum of two fields */
+    wave_real    *buf;          /* [n2][n1], one snapshot, as the file holds it */
+    double       *prev;         /* [n2][n1], the level before, when mean */
+    wave_snap_put put;
+    void         *ctx;
+} wave_snap;
+
+/* one pass of a snapshot from the field f, and f2 when two, stored on
+ * a padded grid of n1p points along axis 1 with a halo of hw: pass 0
+ * writes the value, pass 1 keeps it in prev, pass 2 writes the mean
+ * of prev and it. returns 0, or put's nonzero code */
+int wave_snap_take(wave_snap *s, const wave_real *f, const wave_real *f2, int n1p,
+                   int hw, int pass);
 
 /* a time loop's arithmetic mode (spec sect. 3, precision): on x86,
  * results and operands below the smallest normal number are taken as

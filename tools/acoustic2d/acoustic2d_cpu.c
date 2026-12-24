@@ -44,8 +44,8 @@ static void state_free(state *s)
 static int state_alloc(const acoustic2d_plan *p, state *s)
 {
     const size_t nfld = acoustic2d_field_size(p);
-    const size_t nlay = (size_t)acoustic2d_layer_count(p);
-    const size_t nxl  = nlay * (size_t)p->nz + 1, nzl = nlay * (size_t)p->nx + 1;
+    const size_t nxl  = (size_t)acoustic2d_layer_nx(p) * (size_t)p->nz + 1;
+    const size_t nzl  = (size_t)acoustic2d_layer_nz(p) * (size_t)p->nx + 1;
 
     memset(s, 0, sizeof *s);
     s->p      = calloc(nfld, sizeof *s->p);
@@ -189,13 +189,13 @@ static void step_p(const acoustic2d_plan *p, state *s)
 static void layer_v(const acoustic2d_plan *p, state *s)
 {
     const int       nx = p->nx, nz = p->nz, hw = p->hw;
-    const int       nl = acoustic2d_layer_count(p);
+    const int       nlx = acoustic2d_layer_nx(p), nlz = acoustic2d_layer_nz(p);
     const ptrdiff_t sz = (ptrdiff_t)nz + 2 * hw;
     wave_real      *acc = s->acc;
     int             c, ix, iz;
 
-    for (c = 0; c < nl; c++) {
-        ix = acoustic2d_layer_index(p, c, nx);
+    for (c = 0; c < nlx; c++) {
+        ix = acoustic2d_layer_ix(p, c);
         if (ix < nx - 1 && p->xah[ix] != 0.0f) {
             const ptrdiff_t  at   = (ix + hw) * sz + hw;
             const wave_real *b    = p->bxdt + at;
@@ -214,11 +214,11 @@ static void layer_v(const acoustic2d_plan *p, state *s)
         const ptrdiff_t  at  = (ix + hw) * sz + hw;
         const wave_real *col = s->p + at;
         const wave_real *b   = p->bzdt + at;
-        wave_real       *psi = s->psi_pz + (size_t)ix * (size_t)nl;
+        wave_real       *psi = s->psi_pz + (size_t)ix * (size_t)nlz;
         wave_real       *v   = s->vz + at;
 
-        for (c = 0; c < nl; c++) {
-            iz = acoustic2d_layer_index(p, c, nz);
+        for (c = 0; c < nlz; c++) {
+            iz = acoustic2d_layer_iz(p, c);
             if (iz < nz - 1 && p->zah[iz] != 0.0f) {
                 psi[c] = p->zbh[iz] * psi[c] + p->zah[iz] * pt_dz_fwd(p, col, iz);
                 v[iz] -= b[iz] * psi[c];
@@ -230,13 +230,13 @@ static void layer_v(const acoustic2d_plan *p, state *s)
 static void layer_p(const acoustic2d_plan *p, state *s)
 {
     const int       nx = p->nx, nz = p->nz, hw = p->hw;
-    const int       nl = acoustic2d_layer_count(p);
+    const int       nlx = acoustic2d_layer_nx(p), nlz = acoustic2d_layer_nz(p);
     const ptrdiff_t sz = (ptrdiff_t)nz + 2 * hw;
     wave_real      *acc = s->acc;
     int             c, ix, iz;
 
-    for (c = 0; c < nl; c++) {
-        ix = acoustic2d_layer_index(p, c, nx);
+    for (c = 0; c < nlx; c++) {
+        ix = acoustic2d_layer_ix(p, c);
         if (p->xan[ix] != 0.0f) {
             const ptrdiff_t  at   = (ix + hw) * sz + hw;
             const wave_real *k    = p->kdt + at;
@@ -255,16 +255,49 @@ static void layer_p(const acoustic2d_plan *p, state *s)
         const ptrdiff_t  at  = (ix + hw) * sz + hw;
         const wave_real *col = s->vz + at;
         const wave_real *k   = p->kdt + at;
-        wave_real       *psi = s->psi_vz + (size_t)ix * (size_t)nl;
+        wave_real       *psi = s->psi_vz + (size_t)ix * (size_t)nlz;
         wave_real       *f   = s->p + at;
 
-        for (c = 0; c < nl; c++) {
-            iz = acoustic2d_layer_index(p, c, nz);
+        for (c = 0; c < nlz; c++) {
+            iz = acoustic2d_layer_iz(p, c);
             if (p->zan[iz] != 0.0f) {
                 psi[c] = p->zbn[iz] * psi[c] + p->zan[iz] * pt_dz_bwd(p, col, iz);
                 f[iz] -= k[iz] * psi[c];
             }
         }
+    }
+}
+
+/* ---- the free surface's images (spec sect. 5) ---------------------
+ * row 0 is the surface. before the velocity half step the pressure
+ * there is zero and above it is its odd image; before the pressure
+ * half step vz above it is its even image. the half steps then run
+ * at full order on every row */
+
+static void images_p(const acoustic2d_plan *p, state *s)
+{
+    const int       nx = p->nx, hw = p->hw;
+    const ptrdiff_t sz = (ptrdiff_t)p->nz + 2 * hw;
+    int             ix, k;
+
+    for (ix = 0; ix < nx; ix++) {
+        wave_real *col = s->p + (ix + hw) * sz + hw;
+
+        col[0] = 0.0f;
+        for (k = 1; k <= hw; k++) col[-k] = -col[k];
+    }
+}
+
+static void images_v(const acoustic2d_plan *p, state *s)
+{
+    const int       nx = p->nx, hw = p->hw;
+    const ptrdiff_t sz = (ptrdiff_t)p->nz + 2 * hw;
+    int             ix, k;
+
+    for (ix = 0; ix < nx; ix++) {
+        wave_real *col = s->vz + (ix + hw) * sz + hw;
+
+        for (k = 1; k <= hw; k++) col[-k] = col[k - 1];
     }
 }
 
@@ -278,7 +311,7 @@ static void inject(const acoustic2d_plan *p, state *s, int n)
 
     for (i = 0; i < st->npt; i++) {
         const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
-        const float    amp = 0.5f * (w[n] + w[n + 1]) * p->area_inv;
+        const wave_real amp = 0.5f * (w[n] + w[n + 1]) * p->area_inv;
         const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
         const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
 
@@ -286,48 +319,139 @@ static void inject(const acoustic2d_plan *p, state *s, int n)
     }
 }
 
-/* sample io of every receiver: R p */
-static void sample(const acoustic2d_plan *p, const state *s, int io, float *out)
+/* v <- v + dt b J F^n: a force along x or z, the wavelet's own
+ * sample n, on the grid of its component (spec sect. 3) */
+static void inject_force(const acoustic2d_plan *p, state *s, int n)
 {
-    const wave_stencil *st = &p->rec;
+    const wave_stencil *st  = &p->src;
+    const wave_real    *bdt = p->source == ACOUSTIC2D_FX ? p->bxdt : p->bzdt;
+    wave_real          *v   = p->source == ACOUSTIC2D_FX ? s->vx : s->vz;
     int                 i, k;
 
     for (i = 0; i < st->npt; i++) {
+        const float   *w   = p->wav + (p->nwtr == 1 ? 0 : (size_t)i * (size_t)p->nt);
+        const wave_real amp = w[n] * p->area_inv;
         const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
         const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
-        double         sum = 0.0;
 
-        for (k = 0; k < st->per; k++) sum += (double)wgt[k] * (double)s->p[idx[k]];
-        out[(size_t)i * (size_t)p->nto + (size_t)io] = (float)sum;
+        for (k = 0; k < st->per; k++) v[idx[k]] += bdt[idx[k]] * (wgt[k] * amp);
+    }
+}
+
+/* every receiver's sum over its stencil of the field f, in double */
+static double stencil_sum(const wave_stencil *st, int i, const wave_real *f)
+{
+    const int64_t *idx = st->idx + (size_t)i * (size_t)st->per;
+    const float   *wgt = st->w   + (size_t)i * (size_t)st->per;
+    double         sum = 0.0;
+    int            k;
+
+    for (k = 0; k < st->per; k++) sum += (double)wgt[k] * (double)f[idx[k]];
+    return sum;
+}
+
+/* sample io of every receiver: R p */
+static void sample(const acoustic2d_plan *p, const state *s, int io, wave_real *out)
+{
+    const wave_stencil *st = &p->rec;
+    int                 i;
+
+    for (i = 0; i < st->npt; i++)
+        out[(size_t)i * (size_t)p->nto + (size_t)io] = (wave_real)stencil_sum(st, i, s->p);
+}
+
+/* a velocity component's two half levels around sample io (spec sect.
+ * 3): the first pass keeps R v^(n-1/2), the second writes the mean of
+ * that and R v^(n+1/2) */
+static void sample_v(const acoustic2d_plan *p, const state *s, int comp, int pass,
+                     double *prev, int io, wave_real *out)
+{
+    const wave_stencil *st = comp == ACOUSTIC2D_VX ? &p->rvx : &p->rvz;
+    const wave_real    *f  = comp == ACOUSTIC2D_VX ? s->vx : s->vz;
+    int                 i;
+
+    for (i = 0; i < st->npt; i++) {
+        const double sum = stencil_sum(st, i, f);
+
+        if (pass == 0) prev[i] = sum;
+        else out[(size_t)i * (size_t)p->nto + (size_t)io] = (wave_real)(0.5 * (prev[i] + sum));
     }
 }
 
 /* ---- the driver (spec sect. 3, time) ------------------------------ */
 
-int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
+int acoustic2d_cpu_run(const acoustic2d_plan *p, wave_real *out, char *msg,
                        size_t msgn)
 {
-    state    s;
-    unsigned mode = 0;
-    int      n;
+    const size_t per_comp = (size_t)p->nto * (size_t)p->nrec;
+    wave_snap   *sn = p->snap;
+    state        s;
+    double      *prev = NULL;
+    unsigned     mode = 0;
+    int          n, c, rc = 0;
 
     if (state_alloc(p, &s) != 0) {
         snprintf(msg, msgn, "out of memory");
         return -1;
     }
+    if (p->anyv) {
+        prev = malloc((size_t)p->ncomp * (size_t)p->nrec * sizeof *prev);
+        if (prev == NULL) {
+            state_free(&s);
+            snprintf(msg, msgn, "out of memory");
+            return -1;
+        }
+    }
     if (p->flush) mode = wavefd_denormals_off();
     wavefd_progress("acoustic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
-        if (n % p->jt == 0) sample(p, &s, n / p->jt, out);
-        if (n == p->nt - 1) break;
+        const int keep = n % p->jt == 0, io = n / p->jt;
+        const int snap = sn != NULL && n % sn->jsnap == 0;
+
+        /* a snapshot of p at t_n, or of a velocity's level before t_n
+         * (spec sect. 7) */
+        if (snap && wave_snap_take(sn, sn->comp == ACOUSTIC2D_P ? s.p :
+                                   sn->comp == ACOUSTIC2D_VX ? s.vx : s.vz, NULL,
+                                   p->nz, p->hw, sn->mean ? 1 : 0) != 0) {
+            snprintf(msg, msgn, "writing the snapshots failed");
+            rc = -1;
+            break;
+        }
+
+        /* p at t_n; a velocity's level before t_n */
+        for (c = 0; keep && c < p->ncomp; c++) {
+            wave_real *oc = out + (size_t)c * per_comp;
+
+            if (p->comp[c] == ACOUSTIC2D_P) sample(p, &s, io, oc);
+            else sample_v(p, &s, p->comp[c], 0, prev + (size_t)c * (size_t)p->nrec, io, oc);
+        }
+        if (n == p->nt - 1 && !p->anyv && !(sn != NULL && sn->mean)) break;
+        if (p->free) images_p(p, &s);
         step_v(p, &s);
         layer_v(p, &s);
+        if (p->source != ACOUSTIC2D_VOLUME) inject_force(p, &s, n);
+        /* a velocity's level after t_n, and the mean of the two */
+        for (c = 0; keep && p->anyv && c < p->ncomp; c++) {
+            if (p->comp[c] != ACOUSTIC2D_P)
+                sample_v(p, &s, p->comp[c], 1, prev + (size_t)c * (size_t)p->nrec, io,
+                         out + (size_t)c * per_comp);
+        }
+        if (snap && sn->mean &&
+            wave_snap_take(sn, sn->comp == ACOUSTIC2D_VX ? s.vx : s.vz, NULL, p->nz,
+                           p->hw, 2) != 0) {
+            snprintf(msg, msgn, "writing the snapshots failed");
+            rc = -1;
+            break;
+        }
+        if (n == p->nt - 1) break;
+        if (p->free) images_v(p, &s);
         step_p(p, &s);
         layer_p(p, &s);
-        inject(p, &s, n);
+        if (p->source == ACOUSTIC2D_VOLUME) inject(p, &s, n);
         wavefd_progress("acoustic2d", p->progress, n + 1, p->nt - 1);
     }
     if (p->flush) wavefd_denormals_restore(mode);
+    free(prev);
     state_free(&s);
-    return 0;
+    return rc;
 }
