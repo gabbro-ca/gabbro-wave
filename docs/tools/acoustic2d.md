@@ -6,7 +6,7 @@
 2-D acoustic finite-difference modelling of a gather from a wavelet, a velocity model and coordinates.
 
 ```sh
-gbacoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf
+gbacoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf
 gbwavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | gbacoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf
 ```
 
@@ -36,6 +36,14 @@ npml= cells of convolutional perfectly matched layer are added
 outside the model on every side, so every coordinate stays a model
 coordinate; pmlr= is the layer's theoretical reflection coefficient.
 npml=0 leaves reflecting edges.
+
+free=y makes the top of the model, z = o1, a free surface: the
+pressure is held at zero on the model's first row by its odd image
+above it, which is exact to the scheme's order, and the layer is then
+on the two sides and under the model only. A source or receiver near
+the surface has its stencil folded across it (the method of images),
+and one on the surface fires or reads nothing, which a stderr line
+says. free=n, the default, leaves the layer on all four sides.
 
 Refused: a wavelet whose d1 is past the stability limit of this model
 and order=, with the limit in the message. Warned of, on stderr, and
@@ -94,6 +102,7 @@ from the wavelet's spectrum.
 | `order=` | int | 4 | the order of the spatial differences, even, from 2 to 16 |
 | `npml=` | int | 20 | cells of absorbing layer added outside the model on each side; 0 leaves reflecting edges |
 | `pmlr=` | float | 1e-6 | the layer's theoretical reflection coefficient at normal incidence, between 0 and 1 |
+| `free=` | bool | n | y makes the top of the model a free surface (the pressure zero on its first row), with the layer on the other three sides; n puts the layer on all four |
 | `jt=` | int | 1 | write every jt-th time step |
 | `flush=` | bool | y | on x86, take numbers under 1.2e-38 as zero in the cpu loop: faster while a wavefront crosses the grid, the gather moved by rounding alone; n keeps them, and the cpu and cuda gathers are then the same bytes |
 | `mem=` | float | 70 percent of the memory limit | gigabytes of memory the tool may hold: the models, six arrays on the padded grid, the wavelet and the gather; the need is stated and refused when it exceeds mem=, rather than failing in malloc |

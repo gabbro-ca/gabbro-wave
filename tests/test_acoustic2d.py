@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W9.
+# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W10.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W9.
+the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W10.
 
 W1 holds the tool in a homogeneous medium to the pressure of a line
 source, the 2-D Green's function convolved with the wavelet, which
@@ -21,7 +21,10 @@ nothing returns. W4 swaps a source and a receiver in a heterogeneous
 model. W5 holds the stability limit to this file's own, runs just
 under it and is refused just over it. W6 is the dispersion line, W7
 the linearity and time invariance of the loop, W8 the refusals, each
-leaving no output behind. W9 is the cpu/gpu agreement gate, run when
+leaving no output behind. W10 is the free surface: the method of
+images in closed form and on the grid, the layer beside it,
+reciprocity under it, a point on it, and the stability bound on the
+model mirrored about it. W9 is the cpu/gpu agreement gate, run when
 the build carries the cuda backend and a card is visible, skipped out
 loud otherwise with the tool's own reason (--require-cuda makes the
 skip a failure, the agreement target's setting); beside it, on every
@@ -60,6 +63,12 @@ MIN_W3  = 1e-1              # what an edge with no layer returns, at least
 TOL_W4  = 1e-4              # reciprocity, of the trace's peak
 TOL_W7  = 1e-4              # linearity, of the gather's peak
 TOL_W9  = 1e-4              # cuda against cpu, of the gather's peak (spec sect. 10)
+TOL_W10I = 1e-2             # the images in closed form, of each trace's peak (W1's)
+TOL_W10G = 1e-4             # the images on the grid, of the gather's peak (rounding)
+TOL_W10L = 1e-3             # what the layer returns beside the surface (W3's)
+MIN_W10L = 1e-1             # what bare edges return beside it, at least
+TOL_W10R = 1e-4             # reciprocity under the surface (W4's)
+TOL_W10S = 1e-5             # the limit a refusal names, against this file's
 
 
 def check(name, ok, detail=''):
@@ -615,6 +624,169 @@ def test_w8(h):
     note(f'W8: {len(cases)} refusals, each with its message and no output left')
 
 
+## ---- W10: the free surface ----------------------------------------------------
+
+def mirror_up(a):
+    '''a model [ix][iz] mirrored about its first row: the rows above
+    the surface are the images of those under it.'''
+    return np.concatenate([a[:, :0:-1], a], axis=1)
+
+
+def w10_images_fixture(h):
+    '''W1's medium under a free surface, a source between nodes, and
+    receivers from within the first cell to 120 m down.'''
+    c, rho = 2000.0, 1300.0
+    dx     = 5.0
+    src    = (600.0, 47.3)
+    ## every receiver lies outside the source's stencil: one 15.6 m
+    ## over it, inside the 8 nodes of order 8, measured the source's
+    ## near field and not the surface (spec sect. 8, W10)
+    recs   = [(900.0, 2.1), (680.3, 31.7), (812.5, 120.0), (701.3, 88.7), (1000.0, 47.3),
+              (450.0, 4.4)]
+    args   = [h.wavelet(2001, 2.5e-4, 12.0, 0.125),
+              f'vel={h.model(np.full((241, 241), c), dx, dx)}',
+              f'den={h.model(np.full((241, 241), rho), dx, dx)}',
+              f'recs={h.table(recs)}', f'sx={src[0]}', f'sz={src[1]}', 'order=8', 'free=y']
+    return args, c, rho, src, recs
+
+
+def w10_layer_fixture(h, ox=0.0, nx=101, nz=61):
+    '''a source 20 m under the surface near the left side, receivers
+    along the first rows under the surface toward the corner and down
+    that side.'''
+    recs = [(100.0, 5.0), (50.0, 5.0), (10.0, 5.0), (30.0, 12.0), (10.0, 100.0),
+            (10.0, 300.0)]
+    return [h.wavelet(801, 1e-3, 10.0, 0.15),
+            f'vel={h.model(np.full((nx, nz), 2000.0), 10.0, 10.0, ox=ox)}',
+            f'recs={h.table(recs)}', 'sx=100', 'sz=20', 'free=y']
+
+
+def test_w10(h):
+    ## the images in closed form: the line source less its image
+    args, c, rho, src, recs = w10_images_fixture(h)
+    g, err = h.gather(args)
+    t      = 2.5e-4 * np.arange(2001)
+    worst  = 0.0
+    for i, (x, z) in enumerate(recs):
+        r1  = np.hypot(x - src[0], z - src[1])
+        r2  = np.hypot(x - src[0], z + src[1])
+        ref = line_source(t, r1, c, rho, 12.0, 0.125) - line_source(t, r2, c, rho, 12.0, 0.125)
+        e   = peak(g[i] - ref) / peak(ref)
+        worst = max(worst, e)
+        check(f'W10 receiver {i + 1} at z={z} m against the source and its image',
+              e < TOL_W10I, f'largest error {e:.3e} of the peak, gate {TOL_W10I:g}')
+    check('W10 the images run says nothing on stderr', err.strip() == '', err)
+    note(f'W10: the images in closed form, largest error {worst:.2e} of each '
+         f'trace\'s peak (gate {TOL_W10I:g})')
+
+    ## the images on the grid: the whole space mirrored about the
+    ## surface, a source and its negative image, the layer all round
+    dx   = 5.0
+    vel  = np.full((161, 81), 2000.0)
+    vel[:, 30:] = 2600.0
+    rho  = np.full((161, 81), 1000.0)
+    rho[:, 30:] = 1800.0
+    sx, sz = 401.7, 0.37 * dx
+    recs = [(300.0, 2.5), (520.3, 7.9), (401.7, 19.0), (650.0, 0.9), (400.0, 200.0)]
+    q    = ricker(5e-4 * np.arange(1201), 15.0, 0.1)
+    q[0] = 0.0
+    free, _ = h.gather([h.traces(q, 5e-4), f'vel={h.model(vel, dx, dx)}',
+                        f'den={h.model(rho, dx, dx)}', f'recs={h.table(recs)}',
+                        f'sx={sx}', f'sz={sz}', 'order=8', 'free=y'])
+    whole, _ = h.gather([h.traces(np.array([q, -q]), 5e-4),
+                         f'vel={h.model(mirror_up(vel), dx, dx, oz=-400.0)}',
+                         f'den={h.model(mirror_up(rho), dx, dx, oz=-400.0)}',
+                         f'recs={h.table(recs)}', f'srcs={h.table([(sx, sz), (sx, -sz)])}',
+                         'order=8'])
+    e = peak(free - whole) / peak(whole)
+    check('W10 the free surface is the whole space with a negative image source',
+          e < TOL_W10G, f'differ by {e:.3e} of the peak, gate {TOL_W10G:g}')
+    near = peak(free[:4]) / peak(whole)
+    check('W10 the receivers near the surface record what the gate compares',
+          near > 1e-2, f'their peak is {near:.3e} of the gather\'s')
+    note(f'W10: the images on the grid, the free surface against the whole space '
+         f'{e:.1e} of the peak (gate {TOL_W10G:g})')
+
+    ## the layer on the other three sides, against a larger model under
+    ## the same surface
+    ref, _  = h.gather(w10_layer_fixture(h, ox=-900.0, nx=281, nz=151))
+    got, _  = h.gather(w10_layer_fixture(h))
+    bare, _ = h.gather(w10_layer_fixture(h) + ['npml=0'])
+    back    = peak(got - ref) / peak(ref)
+    wall    = peak(bare - ref) / peak(ref)
+    check('W10 the layer beside the free surface returns less than the gate',
+          back < TOL_W10L, f'returns {back:.3e} of the reference peak, gate {TOL_W10L:g}')
+    check('W10 bare edges beside the free surface return what the gate would catch',
+          wall > MIN_W10L, f'returns {wall:.3e}, expected more than {MIN_W10L:g}')
+    note(f'W10: the layer beside the surface returns {back:.2e} of the peak '
+         f'({20 * np.log10(back):.0f} dB; gate {TOL_W10L:g}); bare edges {wall:.2f}')
+
+    ## reciprocity under the surface, and a point on it
+    dx       = 10.0
+    vel, rho = hetero_model(121, 101, dx)
+    vfile    = h.model(vel, dx, dx)
+    dfile    = h.model(rho, dx, dx)
+    a, b     = (203.7, 0.37 * dx), (871.9, 618.4)
+    wav      = h.wavelet(2001, 5e-4, 8.0, 1.5 / 8.0)
+    worst    = 0.0
+    for order in (4, 8):
+        base  = [wav, f'vel={vfile}', f'den={dfile}', f'order={order}', 'free=y']
+        ab, _ = h.gather(base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}'])
+        ba, _ = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([a])}'])
+        e = peak(ab - ba) / peak(ab)
+        worst = max(worst, e)
+        check(f'W10 order={order} swapped under the free surface', e < TOL_W10R,
+              f'differ by {e:.3e} of the peak, gate {TOL_W10R:g}')
+    base   = [wav, f'vel={vfile}', f'den={dfile}', 'free=y']
+    on, w1 = h.gather(base + ['sx=500', 'sz=0', f'recs={h.table([b, (300.0, 400.0)])}'])
+    rd, w2 = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}',
+                              f'recs={h.table([(300.0, 0.0), (300.0, 400.0)])}'])
+    check('W10 a source on the surface fires nothing, to the bit',
+          not on.any(), f'peak {peak(on):.3e}')
+    check('W10 a receiver on the surface reads nothing, to the bit',
+          not rd[0].any() and rd[1].any(), f'peak {peak(rd[0]):.3e}')
+    check('W10 a source on the surface is said',
+          '1 of 1 sources and 0 of 2 receivers lie on the free surface' in w1, w1)
+    check('W10 a receiver on the surface is said',
+          '0 of 1 sources and 1 of 2 receivers lie on the free surface' in w2, w2)
+    note(f'W10: reciprocity under the surface {worst:.1e} of the peak '
+         f'(gate {TOL_W10R:g}); a point on it fires and reads zeros')
+
+    ## the stability limit under the surface: the bound on the mirrored
+    ## model, in a homogeneous one and under light top rows
+    c, dx, dz = 2000.0, 10.0, 8.0
+    recs = h.table([(410.0, 240.0), (150.0, 16.0)])
+    vel  = np.full((61, 51), c)
+    rho  = np.full((61, 51), 1000.0)
+    rho[:, :2] = 100.0
+    for name, den in (('a homogeneous model', None), ('light top rows', rho)):
+        for order in (4, 8):
+            lim  = dt_limit_model(order, mirror_up(vel),
+                                  mirror_up(den if den is not None else np.ones_like(vel)), dx, dz)
+            base = [f'vel={h.model(vel, dx, dz)}', f'recs={recs}', 'sx=300', 'sz=12.3',
+                    f'order={order}', 'npml=0', 'free=y']
+            if den is not None:
+                base.append(f'den={h.model(den, dx, dz)}')
+                plain = dt_limit_model(order, vel, den, dx, dz)
+                check(f'W10 order={order} {name}: the mirrored bound is not the plain one',
+                      lim < plain * (1.0 - 1e-3), f'{lim!r} against {plain!r}')
+            else:
+                check(f'W10 order={order} {name}: the limit is the one without the surface',
+                      abs(lim / dt_limit(order, c, dx, dz) - 1.0) < 1e-12)
+            p    = h.run([h.wavelet(101, 1.001 * lim, 15.0, 0.1)] + base +
+                         [f'out={h.name("refused")}'], expect_fail=True)
+            msg  = p.stderr.decode()
+            said = float(msg.split('stability limit ')[1].split(' s')[0]) if 'stability limit ' in msg else 0.0
+            check(f'W10 order={order} {name}: the refusal names the mirrored bound',
+                  p.returncode != 0 and abs(said / lim - 1.0) < TOL_W10S,
+                  f'says {said!r}, this file computes {lim!r}; {msg}')
+            g, _ = h.gather([h.wavelet(6001, 0.99 * lim, 15.0, 0.1)] + base)
+            check(f'W10 order={order} {name}: bounded 1 percent under it', bounded(g),
+                  f'peak {peak(g):.3e}, last quarter {peak(g[..., 4500:]):.3e}')
+    note('W10: the stability limit under the surface is the bound on the mirrored '
+         'model; bounded 1 percent under it, orders 4 and 8')
+
+
 ## ---- W9: the device story, and the cpu/gpu agreement gate ------------------
 
 def test_device(h):
@@ -720,6 +892,18 @@ def test_w9(h):
             f'recs={h.table([(700.0, 600.0), (333.3, 444.4), (100.0, 50.0)])}',
             'order=6', 'jt=3']
     worst['many sources'] = agree(h, 'twelve sources sharing nodes, jt=3', many)
+    ## W10's fixtures: the free surface's images, the layer beside it,
+    ## and reciprocity under it
+    worst['W10 images'] = agree(h, "W10's images", w10_images_fixture(h)[0])
+    worst['W10 layer'] = agree(h, "W10's layer beside the surface", w10_layer_fixture(h))
+    for order in (4, 8):
+        w10 = [h.wavelet(2001, 5e-4, 8.0, 1.5 / 8.0), f'vel={h.model(vel, 10.0, 10.0)}',
+               f'den={h.model(rho, 10.0, 10.0)}', f'order={order}', 'free=y']
+        worst[f'W10 order {order}'] = max(
+            agree(h, f"W10's reciprocity, order={order}, a to b",
+                  w10 + [f'sx={a[0]}', 'sz=3.7', f'recs={h.table([b])}']),
+            agree(h, f"W10's reciprocity, order={order}, b to a",
+                  w10 + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([(a[0], 3.7)])}']))
     ## the card repeats itself to the bit
     g1, _ = h.gather(many + ['device=cuda'])
     g2, _ = h.gather(many + ['device=cuda'])
@@ -730,7 +914,7 @@ def test_w9(h):
 
 GATES = [('W1', test_w1), ('W2', test_w2), ('W3', test_w3), ('W4', test_w4),
          ('W5', test_w5), ('W6', test_w6), ('W7', test_w7), ('W7', test_w7_header),
-         ('W8', test_w8), ('W9', test_w9)]
+         ('W8', test_w8), ('W9', test_w9), ('W10', test_w10)]
 
 
 def main():

@@ -231,7 +231,7 @@ core-pin:
 	         "$$sha ($$tag)" >&2; exit 1; fi; \
 	echo "core-pin: $(CORE) is at $$sha, the commit $$tag names"
 
-## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W9,
+## the gates of docs/specs/acoustic2d-v1.md sect. 8, W1 to W10,
 ## against references computed in numpy inside the test; W9, the
 ## cpu/gpu agreement gate, runs when the build carries the cuda
 ## backend and a card is visible, and says out loud when it skips.

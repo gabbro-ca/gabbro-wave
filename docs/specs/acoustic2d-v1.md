@@ -1,6 +1,6 @@
 # 2-D acoustic finite differences: spec, v1
 
-Updated 2026-12-20 10:40 MST
+Updated 2026-12-24 00:08 MST
 
 **Status: spec, written 2026-12-19 before any code here**, per the
 spec-before-code rule (`CONTRIBUTING.md`). *Amended 2026-12-19 16:56
@@ -12,7 +12,10 @@ measured; each change is marked where it was made. Amended 2026-12-19 17:18 MST
 with the cuda backend, item 2: sect. 10 carries what was built and
 measured, and the denormal flush of sect. 3 became the parameter
 `flush=`. Amended 2026-12-20 10:40 MST: what a kernel of sect. 10 is handed, and
-the card's speed, measured before and after.* It governs the tool
+the card's speed, measured before and after. Amended 2026-12-21 10:59 MST, before
+its code: the free surface, `free=`, in sect. 1, 2, 4, 5, 6, 7, 8
+(gate W10), 9, 10, 11 and 12; and in sect. 9, where the adjoint is
+written, by the maintainer's ruling of 2026-12-21.* It governs the tool
 `acoustic2d`, item 1 of phase 11's order of work (the core's ADR
 0070), and its CUDA backend, item 2 (sect. 10). The engine is the one
 the core's ADR 0079 builds full-waveform inversion on, and sect. 9
@@ -66,7 +69,9 @@ so with no density given ($\rho = 1\ \mathrm{kg/m^3}$) the tool solves
 the constant-density wave equation
 $c^{-2}\,\partial_t^2 p - \nabla^2 p = \dot q\,\delta$. The fields are
 at rest before the wavelet's first sample. The output is the pressure
-at the receivers, in Pa for SI inputs.
+at the receivers, in Pa for SI inputs. With `free=y` the top of the
+model, $z = o_1$, is a free surface, $p = 0$ there (sect. 5); by
+default it is not, and the layer of sect. 5 is on all four sides.
 
 ## 2. Inputs and outputs
 
@@ -93,7 +98,8 @@ the model's extent is refused.
 Parameters: `order=4` (the spatial order, even, 2 to 16), `npml=20`
 (cells of absorbing layer on each side; 0 leaves the reflecting edge
 of sect. 3), `pmlr=1e-6` (the layer's theoretical
-reflection coefficient at normal incidence, sect. 5), `jt=1`, `mem=`
+reflection coefficient at normal incidence, sect. 5), `free=n` (a
+free surface on top, sect. 5), `jt=1`, `mem=`
 (the gigabytes the run may hold, sect. 7), `flush=y` (sect. 3),
 `device=auto` (sect. 10) and the universal `verbose=`.
 
@@ -213,6 +219,20 @@ exactly that node, and order 2 is bilinear. Hicks's (2002)
 Kaiser-windowed sinc was the alternative; it was not taken because it
 carries a tuned window parameter (sect. 11).
 
+**Under a free surface** (`free=y`, sect. 5) the stencil along $z$ is
+not moved down at the top. It reaches above the surface, as the one
+of a point in the whole space would, and what it reaches there is
+folded back: the weight of node $-k$ is taken from node $k$ with its
+sign turned, since the pressure above the surface is the odd image of
+the pressure under it. Node $j \ge 0$ then has the weight
+$w_j - w_{-j}$, and the surface row's own weight is
+$w_0 - w_0 = 0$. Injection with the folded weights is the source and
+its negative image (the method of images, Morse and Feshbach, 1953)
+spread by the same Lagrange polynomial, and sampling with them is
+that polynomial through the odd extension of the field, so both keep
+the scheme's order up to the surface, and $R$ is still $J$'s
+transpose times the cell area. *Added 2026-12-21 10:59 MST.*
+
 ## 5. The absorbing boundary
 
 The computational grid is the model padded by `npml` cells on each of
@@ -253,6 +273,40 @@ $$
 $d_0$ after Collino and Tsogka (2001), with $c_{\max}$ the model's
 largest velocity and $f_{\mathrm{peak}}$ the frequency at which the
 wavelet's amplitude spectrum is largest (sect. 6).
+
+**The free surface, `free=y`.** *Added 2026-12-21 10:59 MST.* The top of the model
+is a pressure-release surface, $p = 0$ on the row of nodes at
+$z = o_1$, row $j = 0$. No layer is added above the model; the layer
+is on the two sides and under it, and reaches the surface at the two
+top corners. The method is the image of the pressure across that
+row, the acoustic case of Levander's (1988) stress imaging:
+
+1. $p_{i,0} = 0$, always.
+2. Above the surface the pressure is its odd image,
+   $p_{i,-j} = -p_{i,j}$, and the vertical velocity its even image,
+   $v_{z;\,i,-j-1/2} = v_{z;\,i,j+1/2}$. Before each half step the
+   images are written into the $M$ rows of halo above row 0, and the
+   half steps then run at full order on every row, the surface's
+   neighbours included.
+3. Nothing else changes: $v_x$ on row 0 stays zero because $p$ does,
+   and no coefficient above the surface is ever read.
+
+With the images the scheme on the half-space **is** the scheme on the
+whole space, the model mirrored about row 0, restricted to fields odd
+about that row: every operator of sect. 3 maps such fields to such
+fields, and the images write exactly the values the whole-space
+scheme would hold there. So the surface is exact to the interior's
+order, with no lowering of order at the top as the elastic tool needs
+(its spec, sect. 4), and the free-surface run is the whole-space run
+of a source and its negative image (W10 holds it to that). It is also
+why the scheme keeps the symmetry of sect. 9: the restricted operators
+are symmetric under the same weights.
+
+`free=n`, the default, leaves everything as it was before `free=`
+existed: the layer on all four sides, and the same bytes from every
+call. The vacuum formulation (zero velocity above the surface) and
+the surface between grid rows were not taken, for the reasons the
+elastic spec's sect. 4 gives and because the images are exact here.
 
 ## 6. What the tool refuses, and what it warns of
 
@@ -302,6 +356,14 @@ density step of 2.5, and 13 percent under at order 8 across a tenfold
 density step. A wavelet whose `d1` exceeds $\Delta t_{\max}$ is
 refused, and the message gives the limit.
 
+*Under a free surface* (added 2026-12-21 10:59 MST) the two bounds are taken over
+the model mirrored about the surface: a stencil that reaches above it
+reads the images of the moduli and buoyancies under it, not the zeros
+of an edge. The free-surface scheme is the whole-space scheme on that
+mirrored model restricted to odd fields (sect. 5), so its eigenvalues
+are among the whole-space ones and the bound holds. In a homogeneous
+medium the limit is the one without the surface.
+
 **Dispersion: warned of.** Along a grid axis the scheme carries a
 wavenumber $k$ at the phase velocity $c\,(1-\varepsilon)$ in the limit
 of a small time step, with
@@ -324,6 +386,13 @@ legitimate first look, and the line says what it costs.
 sample exceeds $10^{-3}$ of the wavelet's largest, one line says so:
 the fields start from rest, so the wavelet is switched on with a step.
 
+**A point on the free surface: warned of.** *Added 2026-12-21 10:59 MST.* The
+pressure on the surface is held at zero, so a source on it fires
+nothing and a receiver on it reads zeros, which is the right answer
+and not an error. One line says how many sources and how many
+receivers lie on it (within $10^{-6}$ of a cell), and that a point
+under it, however shallow, does fire and record.
+
 **Also refused:** a `vel=` or `den=` that is not float, not 2-D, or
 holds a value that is not positive and finite; a `den=` whose shape or
 sampling differs from `vel=`; `order=` not even or outside 2 to 16; a
@@ -339,7 +408,8 @@ the number of sources; a run whose memory exceeds `mem=`.
 The run holds the wavelet, the output, and on the padded grid three
 fields and three coefficient arrays ($\kappa\,\Delta t$,
 $b_x\,\Delta t$, $b_z\,\Delta t$), single precision, plus the layer's
-memory variables on the layers alone. The need is stated against
+memory variables on the layers alone. With `free=y` the padded grid
+has no layer rows above the model. The need is stated against
 `mem=` before anything is allocated. One call runs one process on one
 core; many shots are many calls, which the flow engine's pool runs
 side by side.
@@ -427,14 +497,86 @@ each when the gate first passes.
   the first sample was added 2026-12-19: a wavelet that starts off
   zero is, once delayed, a different wavelet at its first step.*
 - **W8, the refusals** of sect. 6, each leaving no output behind.
+- **W10, the free surface** (`free=y`, sect. 5). *Added 2026-12-21 10:59 MST, before
+  its code.* Six parts.
+  - *The images in closed form.* W1's homogeneous medium under the
+    surface, a source between nodes 47.3 m down, receivers from 2.1
+    m under the surface (within the first cell) to 120 m, near and
+    far. The reference is W1's line source less the same source at
+    the image point, $z \to -z_s$, which is the exact solution of the
+    half-space. Gate: **1 percent** of each trace's largest value at
+    `order=8`, W1's gate.
+  - *The images on the grid.* The same scheme with `free=n` on the
+    model mirrored upward about the surface row, with the layer on
+    every side, a source and its image fired from a two-trace wavelet
+    $(q, -q)$: the free-surface gather equals that one to
+    **$10^{-4}$** of its peak, the rounding of single precision
+    (W4's and W7's gate), at `order=8`, with the source 0.37 of a cell
+    under the surface, where its stencil folds over three rows, and
+    receivers within four cells of it. An image written into a wrong
+    row or with a wrong sign moves this by orders of magnitude more.
+  - *The layer on the other three sides.* As W3, a source 20 m under
+    the surface near one side, receivers along the first rows under
+    the surface and down that side, past the corner where the side
+    layer meets the surface; against the same run in a model 900 m
+    larger to the sides and below, the surface where it was. Gate:
+    with the defaults, **$10^{-3}$** of the reference's peak (W3's);
+    with `npml=0` more than 10 percent.
+  - *Reciprocity under the surface.* W4's heterogeneous model with
+    `free=y`, a point 0.37 of a cell under the surface and between
+    nodes in $x$, and a point at depth, swapped: **$10^{-4}$** of the
+    trace's peak at orders 4 and 8 (W4's gate, since sect. 5 says the
+    symmetry is kept). A point **on** the surface fires nothing and
+    reads nothing: its gathers are zero to the bit, and the line of
+    sect. 6 is printed.
+  - *Stability under the surface.* The limit a refusal names is this
+    file's bound on the model mirrored about the surface (sect. 6), to
+    $10^{-5}$, in a homogeneous model (where it is the limit without
+    the surface) and under a density step two rows under it (where
+    it is not); a run 1 percent under it, every other edge reflecting
+    (`npml=0`), stays bounded.
+  - *The card*: W9's agreement, on the fixtures of the first, third
+    and fourth parts.
+
+  `free=n` is the default, and W1 to W9 hold unchanged under it.
+  That the gathers of `free=n` are the bytes the tool wrote before
+  `free=` existed is measured once, by hand, against the build of
+  the commit before it, and recorded here.
+  *Measured 2026-12-21 11:09 MST on the cpu (an arm64 mac, clang 21): the images in
+  closed form 0.09 percent, the receiver 2.1 m under the surface
+  0.07 percent; on the grid $8\times10^{-7}$; the layer beside the
+  surface $8\times10^{-6}$ ($-102$ dB), bare edges 89 percent;
+  reciprocity $5\times10^{-6}$; the limits named to the bound, which
+  the light top rows put 0.8 percent (order 4) and 2.7 percent (order
+  8) under the one without the surface. A receiver first placed 15.6
+  m over the source measured 0.7 percent: it lay inside the source's
+  stencil of 8 nodes, which is the source's near field and not the
+  surface, and order 16 made it 1.8 percent. It was moved 80 m to
+  the side before the gate was run again. The gathers of `free=n`
+  are the bytes of the build before `free=` on the fixtures of W1,
+  W3 (with the layer and without), W4 at order 8 and W9's twelve
+  sources.*
+
+  *Measured on the card 2026-12-24 00:08 MST on agirard-gpu (Quadro RTX 4000,
+  CUDA 12.9, gcc 13.3), from fresh clones of the branch and of the
+  core at the pin, built with warnings as errors: W9 on W10's
+  fixtures $2.5\times10^{-7}$ (the layer beside the surface) to
+  $5.6\times10^{-6}$ (reciprocity at order 8) of the peak, and the
+  same bytes under `flush=n`.*
 
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 
 ## 9. The adjoint, later
 
 ADR 0079 asks that the engine be built so its adjoint can be written.
-Nothing below is built in item 1 beyond the structure; the adjoint and
-its dot-product test are `gabbro-inversion`'s first FWI item.
+Nothing below is built in item 1 beyond the structure. The adjoint
+propagation is written in this repository, beside the loop it
+transposes, and its dot-product test is a gate here; `gabbro-image`
+keeps the dot-product test of the RTM operator (ADR 0070) and
+`gabbro-inversion` the gradient (ADR 0079). *Restated 2026-12-21 10:59 MST by
+the maintainer's ruling of 2026-12-21; until then this paragraph said
+that the adjoint and its dot-product test were `gabbro-inversion`'s
+first FWI item.*
 
 **The loop is a product of linear operators.** With the state
 $u^n = (p^n,\ v^{n-1/2},\ \psi^{n})$, one step is
@@ -478,7 +620,12 @@ discrete evidence), so the adjoint field of a pressure residual is a
 forward run of this tool with the receivers as sources, each fired
 with its own time-reversed residual: the many-trace wavelet of sect. 2
 is there for that. The exact discrete adjoint, the layer included, is
-the transposed recursion above.
+the transposed recursion above. The free surface keeps all of this
+(sect. 5): the images make the scheme the whole-space one restricted
+to odd fields, and the folded weights of sect. 4 keep $R$ and $J$ a
+pair; W10 measures reciprocity under it to rounding. The images are
+linear too, and their transpose adds each halo row back onto its
+mirror row with the image's sign. *Added 2026-12-21 10:59 MST.*
 
 **What the gradient still needs**, and its own specification decides:
 where the forward field is kept or recomputed while the adjoint field
@@ -530,6 +677,13 @@ the movement of memory. The cpu backend is the reference.
   card, and a padded grid of more than $2^{31}-1$ points is refused
   on the card. The host waits for the card asleep, not spinning.
   None of the three changes a sample of the gather.
+- **The free surface.** *Added 2026-12-21 10:59 MST.* The images of sect. 5 are two
+  more kernels, one thread per column: the first zeroes the surface
+  row of the pressure and writes its odd images, the second writes
+  the even images of $v_z$, each into its own column's halo, at the
+  points of the loop where the cpu writes them. The kernels of the
+  half steps and the layer are the same with `free=y`; only the rows
+  the layer occupies differ.
 - **A card counts only when the build runs on it.** The probe asks
   the runtime for every kernel's image on device 0; a card of an
   architecture left out of `CUDA_ARCH` is named with the remedy, not
@@ -541,7 +695,8 @@ the movement of memory. The cpu backend is the reference.
 
 **W9, the agreement gate.** On the fixtures of W1, W3 (with the layer
 and without) and W4 (orders 4 and 8, both directions), and on twelve
-sources that share nodes, each with its own trace, under `jt=3`:
+sources that share nodes, each with its own trace, under `jt=3`;
+and, since 2026-12-21 10:59 MST, on W10's free-surface fixtures (sect. 8):
 
 - the cuda gather agrees with the cpu gather to **$10^{-4}$** of the
   gather's largest value. This is the contract (ADR 0070).
@@ -570,6 +725,15 @@ bytes written; of that, the weights by pointer are 2.21 s to 0.71 s,
 the 32-bit thread numbers 2 to 3 percent, and the sleeping wait
 costs 3 percent of wall time and takes the host's cpu time from
 1.99 s to 0.10 s. About 0.25 s of every run is the CUDA context.*
+*Measured 2026-12-24 00:08 MST, same machine, with `free=` built, on a 1001 by 1001
+model whose velocity rises from 2000 to 3500 m/s with depth (density
+2000, 201 receivers and the source 10 m down, order 4, 2000 steps of
+0.5 ms): with `free=n` the card 0.76 s against 0.75 s for the build
+before `free=`, the cpu 8.2 s against 8.7 s, and the same bytes from
+both builds on both backends; with `free=y` the card 0.73 s and the
+cpu 7.8 s. Under `flush=n` the card and the cpu write the same bytes,
+with the free surface and without it. One cpu run varies by about 10
+percent from the next.*
 The kernels are the plain ones; the roofline
 measure of ADR 0070's exit is for the 3-D kernels and an A100.
 
@@ -590,13 +754,19 @@ measure of ADR 0070's exit is for the 3-D kernels and an A100.
 | No threads in the tool | minimal dependencies: one shot is one process, and the flow engine's pool already runs many |
 | The wavelet's spectrum by the core's vendored PocketFFT | minimal dependencies: no new one |
 | $\kappa_{\mathrm{PML}} = 1$, a quadratic profile, $\alpha$ from the wavelet's peak frequency | documentation: two parameters a user can reason about (`npml`, `pmlr`) and none to tune |
+| The free surface by the image of the pressure across a row of nodes | correct computation: the half-space scheme is then the whole-space one on odd fields, exact to the interior's order and reciprocal to rounding, which a vacuum above the surface is not |
+| `free=n` by default | reproducibility: every call written before `free=` existed writes the same bytes |
+| Sources and receivers near the surface by the folded stencil, not one moved down | correct computation: the fold is the method of images on the stencil, of the scheme's order, and keeps sampling the transpose of injection |
+| A point on the surface is a stderr line, not a refusal | the standing preference for a line over a refusal: the zeros it gives are the right answer |
+| The stability bound under a free surface on the model mirrored about it | correct computation: it is then a bound, by the restriction of sect. 6, and it costs nothing in a homogeneous medium |
 
 ## 12. What v1 does not do
 
-A free surface for the acoustic tool; velocity receivers and force
-sources; wavefield snapshots; 3-D (item 4); topography (item 5);
-attenuation. The elastic tool with its free surface is item 3 and has
-its own spec.
+Velocity receivers and force sources; wavefield snapshots; 3-D
+(item 4); topography (item 5); attenuation; a free surface anywhere
+but the model's top. The elastic tool with its free surface is item
+3 and has its own spec. (*A free surface for the acoustic tool was
+on this list until 2026-12-21 10:59 MST: sect. 5.*)
 
 ## 13. Sources
 

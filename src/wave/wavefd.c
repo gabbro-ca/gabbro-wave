@@ -140,12 +140,61 @@ out:
     return rc;
 }
 
+/* the weights along axis 1 under a free surface on node row 0: xi is
+ * the position in the field's own points, off the mirror's shift
+ * (2 sh1: 0 on the nodes, 1 on the half points) and par the image's
+ * sign. a stencil that stays under the surface is wavefd_lagrange's;
+ * one that reaches above it is the same polynomial's weights on the
+ * unmoved points, folded onto points 0 .. npts - 1 */
+static void lagrange_fold(double xi, int m, int npts, int off, int par,
+                          int *k0, double *w)
+{
+    double wr[WAVEFD_ORDER_MAX];
+    int    first = (int)floor(xi) - npts / 2 + 1, j, k, l;
+
+    if (par == 0 || first >= 0) {
+        wavefd_lagrange(xi, m, npts, k0, w);
+        return;
+    }
+    for (k = 0; k < npts; k++) {
+        double v = 1.0;
+
+        for (l = 0; l < npts; l++) {
+            if (l != k) v *= (xi - (double)(first + l)) / (double)(k - l);
+        }
+        wr[k] = v;
+    }
+    /* point j >= 0 takes its own weight and, with the sign par, that
+     * of its mirror -j - off; node 0 under an odd image takes none */
+    for (j = 0; j < npts; j++) {
+        const int mk = -j - off;
+        double    v  = (j - first < npts) ? wr[j - first] : 0.0;
+
+        if (mk != j) {
+            if (mk - first >= 0 && mk - first < npts) v += (double)par * wr[mk - first];
+        } else if (par < 0) {
+            v = 0.0;
+        }
+        w[j] = v;
+    }
+    *k0 = 0;
+}
+
 int wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
                       const double *xi2, double sh1, double sh2,
                       int n1, int m1, int m2, int hw, int npts)
 {
+    return wave_stencil_make_fold(s, npt, xi1, xi2, sh1, sh2, n1, m1, m2, hw,
+                                  npts, 0);
+}
+
+int wave_stencil_make_fold(wave_stencil *s, int npt, const double *xi1,
+                           const double *xi2, double sh1, double sh2,
+                           int n1, int m1, int m2, int hw, int npts, int par)
+{
     double  w1[WAVEFD_ORDER_MAX], w2[WAVEFD_ORDER_MAX];
     int64_t stride = (int64_t)n1 + 2 * hw;
+    int     off    = sh1 > 0.0 ? 1 : 0;
     int     i, a, b, k1, k2;
 
     s->npt = npt;
@@ -157,7 +206,7 @@ int wave_stencil_make(wave_stencil *s, int npt, const double *xi1,
         int64_t *idx = s->idx + (size_t)i * (size_t)s->per;
         float   *w   = s->w   + (size_t)i * (size_t)s->per;
 
-        wavefd_lagrange(xi1[i] - sh1, m1, npts, &k1, w1);
+        lagrange_fold(xi1[i] - sh1, m1, npts, off, par, &k1, w1);
         wavefd_lagrange(xi2[i] - sh2, m2, npts, &k2, w2);
         for (b = 0; b < npts; b++) {
             for (a = 0; a < npts; a++) {

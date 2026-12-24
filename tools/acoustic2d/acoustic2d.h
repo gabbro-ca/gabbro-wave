@@ -37,6 +37,7 @@ typedef struct {
     int           npml;     /* cells of layer per side */
     double        pmlr;     /* the layer's reflection coefficient */
     double        fpeak;    /* [Hz] the wavelet's peak frequency */
+    int           free;     /* the top is a free surface */
     int           nt;       /* steps: the wavelet's samples */
     double        dt;       /* [s] the wavelet's step */
     int           jt;       /* every jt-th sample is written */
@@ -53,11 +54,15 @@ typedef struct {
 /* the plan: everything of the spec's sect. 3 to 6 that is not the
  * time loop, computed once and read by every backend. a field's
  * element (ix, iz) is at (ix + hw) * (nz + 2 hw) + (iz + hw): the
- * padded grid with a halo of hw zeros, depth fastest */
+ * padded grid with a halo of hw zeros, depth fastest. row 0 is the
+ * free surface when the plan has one, and the halo above it then
+ * holds the images (spec sect. 5) */
 typedef struct {
     int          nx, nz;        /* padded grid nodes along x and z */
     int          hw;            /* M, the stencil's half width and the halo */
     int          npml;
+    int          ptop;          /* cells of layer above the model: 0 with a free surface */
+    int          free;
     int          nt, jt, nto;   /* steps, decimation, output samples */
     int          nwtr;
     double       dt;
@@ -85,11 +90,13 @@ typedef struct {
 /* the elements of one field array of the plan */
 size_t acoustic2d_field_size(const acoustic2d_plan *p);
 
-/* the columns (or rows) of the layers across one axis of n nodes:
- * 2 npml + 1, or 0 without a layer; and the node index of layer
- * column c */
-int acoustic2d_layer_count(const acoustic2d_plan *p);
-int acoustic2d_layer_index(const acoustic2d_plan *p, int c, int n);
+/* the layer's columns along x (2 npml + 1) and rows along z (ptop +
+ * npml + 1), or 0 without a layer; and the node index of layer
+ * column or row c */
+int acoustic2d_layer_nx(const acoustic2d_plan *p);
+int acoustic2d_layer_nz(const acoustic2d_plan *p);
+int acoustic2d_layer_ix(const acoustic2d_plan *p, int c);
+int acoustic2d_layer_iz(const acoustic2d_plan *p, int c);
 
 /* the host bytes a run of this job holds (spec sect. 7): has_den
  * says a density model is read, nto is the output's samples, and
