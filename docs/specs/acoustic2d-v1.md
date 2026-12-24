@@ -662,6 +662,14 @@ each when the gate first passes.
   gathers are the bytes of the build before `free=` on the fixtures
   of W1, W3, W4 and W9's twelve sources, as for W10.*
 
+  *Measured on the card 2026-12-24 00:08 MST on agirard-gpu, as for W10: W9 on W11's
+  fixtures $1.0\times10^{-6}$ (a volume source read as velocity),
+  $1.4\times10^{-6}$ (a force read as pressure), $2.0\times10^{-6}$
+  (the two kinds swapped) and $1.4\times10^{-6}$ (the same under the
+  free surface) of the peak, and the same bytes under `flush=n`. On
+  sect. 10's benchmark the defaults write the bytes of the build before
+  `free=` on both backends, the card in 0.75 s.*
+
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 
 ## 9. The adjoint, later
