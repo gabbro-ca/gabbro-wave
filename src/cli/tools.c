@@ -41,53 +41,63 @@ const int gb_universal_count =
     (int)(sizeof gb_universal_params / sizeof gb_universal_params[0]);
 
 static const gb_param params_acoustic2d[] = {
-    { "vel",    "string", "none",
+    { "vel",      "string", "none",
       "the velocity model in m/s; must be given", NULL, "in" },
-    { "den",    "string", "none",
+    { "den",      "string", "none",
       "the density model in kg/m^3, on the grid of vel=; 1 "
       "everywhere when omitted", NULL, "in" },
-    { "srcs",   "string", "none",
+    { "srcs",     "string", "none",
       "the source coordinates, a table of x then z in metres; or "
       "give sx= and sz=", NULL, "in" },
-    { "sx",     "float",  "none",
+    { "sx",       "float",  "none",
       "x of one source in metres, with sz=, in place of srcs=", NULL, NULL },
-    { "sz",     "float",  "none",
+    { "sz",       "float",  "none",
       "depth of one source in metres, with sx=, in place of srcs=", NULL, NULL },
-    { "recs",   "string", "none",
+    { "recs",     "string", "none",
       "the receiver coordinates, a table of x then z in metres; "
       "must be given", NULL, "in" },
-    { "source", "enum",   "volume",
+    { "source",   "enum",   "volume",
       "what each source is: volume, a volume injection rate q(t) in "
       "m^2/s; fx or fz, a line force F(t) in N/m along x or z "
       "(down)", "volume,fx,fz", NULL },
-    { "comp",   "string", "p",
+    { "comp",     "string", "p",
       "what the receivers record: p, vx, vz, or a comma list of "
       "them, each at most once, written on axis 3 in that order", NULL, NULL },
-    { "order",  "int",    "4",
+    { "snapout",  "string", NULL,
+      "where to write wavefield snapshots: one component, "
+      "snapcomp=, on the model's points of its grid (axes 1 and 2) "
+      "every jsnap=-th step (axis 3), each sample what a receiver "
+      "there records", NULL, "out" },
+    { "snapcomp", "enum",   "p",
+      "the component snapout= holds: p at the nodes, vx half a cell "
+      "along x, vz half a cell along z", "p,vx,vz", NULL },
+    { "jsnap",    "int",    "jt=",
+      "take a snapshot every jsnap-th step", NULL, NULL },
+    { "order",    "int",    "4",
       "the order of the spatial differences, even, from 2 to 16", NULL, NULL },
-    { "npml",   "int",    "20",
+    { "npml",     "int",    "20",
       "cells of absorbing layer added outside the model on each "
       "side; 0 leaves reflecting edges", NULL, NULL },
-    { "pmlr",   "float",  "1e-6",
+    { "pmlr",     "float",  "1e-6",
       "the layer's theoretical reflection coefficient at normal "
       "incidence, between 0 and 1", NULL, NULL },
-    { "free",   "bool",   "n",
+    { "free",     "bool",   "n",
       "y makes the top of the model a free surface (the pressure "
       "zero on its first row), with the layer on the other three "
       "sides; n puts the layer on all four", NULL, NULL },
-    { "jt",     "int",    "1",
+    { "jt",       "int",    "1",
       "write every jt-th time step", NULL, NULL },
-    { "flush",  "bool",   "y",
+    { "flush",    "bool",   "y",
       "on x86, take numbers under 1.2e-38 as zero in the cpu loop: "
       "faster while a wavefront crosses the grid, the gather moved "
       "by rounding alone; n keeps them, and the cpu and cuda "
       "gathers are then the same bytes", NULL, NULL },
-    { "mem",    "float",  "70 percent of the memory limit",
+    { "mem",      "float",  "70 percent of the memory limit",
       "gigabytes of memory the tool may hold: the models, six "
       "arrays on the padded grid, the wavelet and the gather; the "
       "need is stated and refused when it exceeds mem=, rather than "
       "failing in malloc", NULL, NULL },
-    { "device", "string", "auto",
+    { "device",   "string", "auto",
       "backend: auto runs the gpu when one is usable, else the cpu "
       "with a stderr notice; cuda requires the gpu or refuses; cpu "
       "forces the cpu path", NULL, NULL },
@@ -168,7 +178,7 @@ static const char desc_acoustic2d[] =
     "verbose=y also prints the setup: the padded grid, the stability\n"
     "limit, and the wavelet's two frequencies.\n";
 static const char *const usage_acoustic2d[] = {
-    "" GB_CLI_PREFIX "acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=volume] [comp=p] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
+    "" GB_CLI_PREFIX "acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=volume] [comp=p] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [snapout=snap.rsf] [snapcomp=p] [jsnap=...] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "" GB_CLI_PREFIX "wavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | " GB_CLI_PREFIX "acoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf",
 };
 static const gb_input inputs_acoustic2d[] = {
@@ -206,55 +216,65 @@ static const char *const refs_acoustic2d[] = {
 };
 
 static const gb_param params_elastic2d[] = {
-    { "vp",     "string", "none",
+    { "vp",       "string", "none",
       "the P velocity model in m/s; must be given", NULL, "in" },
-    { "vs",     "string", "none",
+    { "vs",       "string", "none",
       "the S velocity model in m/s, on the grid of vp=; must be "
       "given", NULL, "in" },
-    { "den",    "string", "none",
+    { "den",      "string", "none",
       "the density model in kg/m^3, on the grid of vp=; 1 "
       "everywhere when omitted", NULL, "in" },
-    { "srcs",   "string", "none",
+    { "srcs",     "string", "none",
       "the source coordinates, a table of x then z in metres; or "
       "give sx= and sz=", NULL, "in" },
-    { "sx",     "float",  "none",
+    { "sx",       "float",  "none",
       "x of one source in metres, with sz=, in place of srcs=", NULL, NULL },
-    { "sz",     "float",  "none",
+    { "sz",       "float",  "none",
       "depth of one source in metres, with sx=, in place of srcs=", NULL, NULL },
-    { "recs",   "string", "none",
+    { "recs",     "string", "none",
       "the receiver coordinates, a table of x then z in metres; "
       "must be given", NULL, "in" },
-    { "source", "enum",   "fz",
+    { "source",   "enum",   "fz",
       "the source: a force along z, down (fz), a force along x "
       "(fx), or an explosion, the wavelet then its moment rate", "fz,fx,explosion", NULL },
-    { "comp",   "string", "vz",
+    { "comp",     "string", "vz",
       "what the receivers record: vx, vz, p, sxx, szz, sxz, or a "
       "comma list of them, each at most once, on axis 3 in that "
       "order; both is vx,vz", NULL, NULL },
-    { "free",   "bool",   "y",
+    { "free",     "bool",   "y",
       "the top of the model is a free surface; n puts the absorbing "
       "layer there too", NULL, NULL },
-    { "order",  "int",    "4",
+    { "snapout",  "string", NULL,
+      "where to write wavefield snapshots: one component, "
+      "snapcomp=, on the model's points of its grid (axes 1 and 2) "
+      "every jsnap=-th step (axis 3), each sample what a receiver "
+      "there records", NULL, "out" },
+    { "snapcomp", "enum",   "vz",
+      "the component snapout= holds, on its own grid; under a free "
+      "surface p, sxx and szz start on the first row under it", "vz,vx,p,sxx,szz,sxz", NULL },
+    { "jsnap",    "int",    "jt=",
+      "take a snapshot every jsnap-th step", NULL, NULL },
+    { "order",    "int",    "4",
       "the order of the spatial differences, even, from 2 to 16", NULL, NULL },
-    { "npml",   "int",    "20",
+    { "npml",     "int",    "20",
       "cells of absorbing layer added outside the model on each "
       "side but a free surface; 0 leaves reflecting edges", NULL, NULL },
-    { "pmlr",   "float",  "1e-6",
+    { "pmlr",     "float",  "1e-6",
       "the layer's theoretical reflection coefficient at normal "
       "incidence, between 0 and 1", NULL, NULL },
-    { "jt",     "int",    "1",
+    { "jt",       "int",    "1",
       "write every jt-th time step", NULL, NULL },
-    { "flush",  "bool",   "y",
+    { "flush",    "bool",   "y",
       "on x86, take numbers under 1.2e-38 as zero in the cpu loop: "
       "faster while a wavefront crosses the grid, the gather moved "
       "by rounding alone; n keeps them, and the cpu and cuda "
       "gathers are then the same bytes", NULL, NULL },
-    { "mem",    "float",  "70 percent of the memory limit",
+    { "mem",      "float",  "70 percent of the memory limit",
       "gigabytes of memory the tool may hold: the models, ten "
       "arrays on the padded grid (five when the card holds the "
       "fields), the wavelet and the gather; the need is stated and "
       "refused when it exceeds mem=, rather than failing in malloc", NULL, NULL },
-    { "device", "string", "auto",
+    { "device",   "string", "auto",
       "backend: auto runs the gpu when one is usable, else the cpu "
       "with a stderr notice; cuda requires the gpu or refuses; cpu "
       "forces the cpu path", NULL, NULL },
@@ -333,7 +353,7 @@ static const char desc_elastic2d[] =
     "runtime, lines and the setup under verbose=y, nothing when stderr is\n"
     "redirected.\n";
 static const char *const usage_elastic2d[] = {
-    "" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
+    "" GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=fz|fx|explosion] [comp=vz] [free=y] [snapout=snap.rsf] [snapcomp=vz] [jsnap=...] [order=4] [npml=20] [pmlr=1e-6] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "" GB_CLI_PREFIX "wavelet n1=2001 d1=0.0005 freq=10 t0=0.15 | " GB_CLI_PREFIX "elastic2d vp=vp.rsf vs=vs.rsf den=den.rsf srcs=srcs.rsf recs=recs.rsf comp=both > gather.rsf",
 };
 static const gb_input inputs_elastic2d[] = {

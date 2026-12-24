@@ -45,6 +45,8 @@ typedef struct {
     int           source;   /* ACOUSTIC2D_VOLUME, _FX or _FZ */
     int           ncomp;    /* the components written, in comp='s order */
     int           comp[ACOUSTIC2D_NCOMP_MAX];
+    int           snap;     /* snapout= was given */
+    int           snapcomp; /* its component, ACOUSTIC2D_P, _VX or _VZ */
     int           nt;       /* steps: the wavelet's samples */
     double        dt;       /* [s] the wavelet's step */
     int           jt;       /* every jt-th sample is written */
@@ -73,6 +75,7 @@ typedef struct {
     int          source;        /* ACOUSTIC2D_VOLUME, _FX or _FZ */
     int          ncomp, anyv;   /* the components; anyv: one of them is a velocity */
     int          nrec;          /* receivers, the same for every component */
+    wave_snap   *snap;          /* the snapshots, borrowed, or NULL (spec sect. 7) */
     int          comp[ACOUSTIC2D_NCOMP_MAX];
     int          nt, jt, nto;   /* steps, decimation, output samples */
     int          nwtr;
@@ -117,6 +120,11 @@ int acoustic2d_layer_iz(const acoustic2d_plan *p, int c);
  * cuda that the fields and the layer's memory variables are the
  * card's, not the host's */
 int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto, int cuda);
+
+/* the snapshot of component comp of job j (spec sect. 7): its points
+ * and its first point in the padded field, and whether it is a mean
+ * of two half levels; the buffers and put are the caller's */
+void acoustic2d_snap_shape(const acoustic2d_job *j, int comp, wave_snap *s);
 
 /* build the plan. 0 on success, else msg says why */
 int  acoustic2d_plan_make(acoustic2d_plan *p, const acoustic2d_job *j,

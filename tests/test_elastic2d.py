@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E10.
+# the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E11.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E10.
+the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E11.
 
 E1 is Lamb's problem: a vertical line force on the free surface of a
 half-space, both components at surface receivers, against the exact
@@ -27,7 +27,8 @@ whole space against the closed form, and buried under the free surface
 against garvin's (1956) solution, itself held to the discrete
 wavenumber sum. E10 holds the pressure and stress receivers to an
 explosion's closed form in a whole space and to reciprocity with a
-force. E9 is the cpu/gpu agreement gate, run when the build
+force. E11 holds a wavefield snapshot to the receivers on its points,
+to the bit. E9 is the cpu/gpu agreement gate, run when the build
 carries the cuda backend and a card is visible, and skipped out loud
 otherwise with the tool's own reason (--require-cuda makes the skip a
 failure). every reference is computed here in numpy; the wavelets are
@@ -1074,6 +1075,72 @@ def test_e10(h):
          f'-(sxx + szz) / 2 {e:.1e} of its peak (gate {TOL_E10P:g})')
 
 
+## ---- E11: wavefield snapshots ---------------------------------------------------
+
+def e11_run(h, comp, free, extra, nx=61, nz=41, dx=10.0):
+    '''E4's model on a coarser grid, an explosion, receivers on the
+    component's points and its snapshots: the gather, the snapshots
+    [snap][x][z], the header text, the receivers' indices in the
+    snapshot, and (top, hz, hx): the rows it starts under a free
+    surface and whether it lies on half points along z and x.'''
+    vp, vs, rho = hetero_model(nx, nz, dx)
+    hx  = comp in ('vx', 'sxz')
+    hz  = comp in ('vz', 'sxz')
+    top = 1 if free and comp in ('p', 'sxx', 'szz') else 0
+    sx, sz = 0.5 * dx * hx, 0.5 * dx * hz + top * dx
+    pts  = [(sx + 20 * dx, sz + 15 * dx), (sx, sz + 9 * dx),
+            (sx + 7 * dx, sz + (nz - 2 - top - hz) * dx), (sx + 31 * dx, sz),
+            (sx + 44 * dx, sz + dx)]
+    snap = h.name('snap')
+    args = [h.wavelet(601, 5e-4, 10.0, 0.15), f'vp={h.model(vp, dx, dx)}',
+            f'vs={h.model(vs, dx, dx)}', f'den={h.model(rho, dx, dx)}', 'sx=203.7',
+            'sz=151.2', 'source=explosion', f'recs={h.table(pts)}', f'comp={comp}',
+            f'snapcomp={comp}', f'free={"y" if free else "n"}', 'order=6'] + extra
+    g, _ = h.gather(args + [f'snapout={snap}'])
+    with h.rsf.open(h.work / snap) as f:
+        sn = np.array(f.array, dtype='=f4').reshape(f.shape)
+    text = (h.work / snap).read_bytes().split(b'\x0c')[0].decode(errors='replace')
+    idx  = [(int(round((x - sx) / dx)), int(round((z - sz) / dx))) for x, z in pts]
+    return args, np.asarray(g, dtype='=f4'), sn, text, idx, (top, hz, hx)
+
+
+def test_e11(h):
+    for comp in ('vx', 'vz', 'p', 'sxx', 'szz', 'sxz'):
+        for free in (False, True):
+            where = ' under a free surface' if free else ''
+            args, g, sn, text, idx, (top, hz, hx) = e11_run(h, comp, free, ['jt=3', 'jsnap=3'])
+            same = all(np.array_equal(g[i], sn[:, i2, i1]) for i, (i2, i1) in enumerate(idx))
+            check(f'E11 {comp}{where}: each receiver is the snapshots at its point, to the bit',
+                  same and sn.shape[0] == g.shape[-1],
+                  f'shapes {g.shape} {sn.shape}; ' + ', '.join(
+                      f'{peak(g[i] - sn[:, i2, i1]):.2e}' for i, (i2, i1) in enumerate(idx)))
+            want = [f'n1={41 - top - hz}', f'n2={61 - hx}', 'n3=201', 'd3=0.0015',
+                    f'o1={10 * top + 5 * hz:g}', f'o2={5 * hx:g}',
+                    f'elastic2d_snapcomp="{comp}"']
+            check(f'E11 {comp}{where}: the snapshot file\'s axes',
+                  all(w in text for w in want), f'want {want}; {text}')
+            plain, _ = h.gather([a for a in args if not a.startswith('snapcomp=')])
+            check(f'E11 {comp}{where}: snapout= leaves the gather as it was, bit for bit',
+                  np.array_equal(np.asarray(plain, dtype='=f4'), g))
+        args, g, sn, _, idx, _ = e11_run(h, comp, True, ['jt=1', 'jsnap=4'])
+        check(f'E11 {comp}: jsnap=4 takes every fourth sample of the full trace, bit for bit',
+              all(np.array_equal(g[i][::4], sn[:, i2, i1]) for i, (i2, i1) in enumerate(idx)))
+    base = [a for a in e11_run(h, 'p', False, [])[0] if not a.startswith('snapcomp=')]
+    for name, extra, want in (('a component it does not have', ['snapcomp=q'],
+                               'snapcomp=q is not one of vz, vx, p, sxx, szz, or sxz'),
+                              ('jsnap= under 1', ['jsnap=0'], 'jsnap=0 must be at least 1')):
+        out  = h.name('refused')
+        snap = h.name('snap')
+        p    = h.run(base + extra + [f'snapout={snap}', f'out={out}'], expect_fail=True)
+        msg  = p.stderr.decode()
+        check(f'E11 {name} is refused', p.returncode != 0 and want in msg, msg)
+        check(f'E11 {name} leaves no output', not (h.work / out).exists() and
+              not (h.work / snap).exists())
+    note('E11: every receiver on a grid point is the snapshots there, to the bit, for '
+         'the six components, with and without the free surface; jsnap= apart from jt=, '
+         'the axes, the gather unchanged, the refusals')
+
+
 ## ---- E9: the device story, and the cpu/gpu agreement gate ------------------
 
 def test_device(h):
@@ -1135,6 +1202,20 @@ def agree(h, name, args):
           f'{int((k != g).sum())} of {k.size} samples differ, by at most '
           f'{peak(g - k) / peak(k):.3e} of the peak')
     return e
+
+
+def agree_snap(h, name, args):
+    '''one fixture's snapshots on the cpu with denormal numbers kept
+    and on the card: the same bytes (spec sect. 10, E11).'''
+    got = []
+    for dev in (['device=cpu', 'flush=n'], ['device=cuda']):
+        snap = h.name('snap')
+        h.gather(args + dev + [f'snapout={snap}'])
+        with h.rsf.open(h.work / snap) as f:
+            got.append(np.array(f.array, dtype='=f4'))
+    check(f'E9 {name}: the card and the cpu under flush=n write the same snapshots',
+          got[0].shape == got[1].shape and np.array_equal(got[0], got[1]),
+          f'{int((got[0] != got[1]).sum())} of {got[0].size} samples differ')
 
 
 def test_e9(h):
@@ -1220,6 +1301,10 @@ def test_e9(h):
             agree(h, f"E10's force fz read as p{', free' if free else ''}",
                   base + ['source=fz', f'sx={b[0]}', f'sz={b[1]}',
                           f'recs={h.table([a])}', 'comp=p']))
+    ## E11's snapshots: a velocity, p from two fields and the shear
+    ## stress, each a mean of two levels, under the free surface
+    for comp in ('vx', 'p', 'sxz'):
+        agree_snap(h, f"E11's snapshots of {comp}", e11_run(h, comp, True, ['jt=3', 'jsnap=3'])[0])
     ## the card repeats itself to the bit
     g1, _ = h.gather(many + ['device=cuda'])
     g2, _ = h.gather(many + ['device=cuda'])
@@ -1230,7 +1315,7 @@ def test_e9(h):
 
 GATES = [('E3', test_e3), ('E1', test_e1), ('E2', test_e2), ('E4', test_e4),
          ('E5', test_e5), ('E6', test_e6), ('E7', test_e7), ('E8', test_e8),
-         ('E9', test_e9), ('E10', test_e10)]
+         ('E9', test_e9), ('E10', test_e10), ('E11', test_e11)]
 
 
 def main():

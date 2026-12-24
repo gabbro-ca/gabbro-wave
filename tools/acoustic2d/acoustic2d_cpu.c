@@ -384,10 +384,11 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
                        size_t msgn)
 {
     const size_t per_comp = (size_t)p->nto * (size_t)p->nrec;
+    wave_snap   *sn = p->snap;
     state        s;
     double      *prev = NULL;
     unsigned     mode = 0;
-    int          n, c;
+    int          n, c, rc = 0;
 
     if (state_alloc(p, &s) != 0) {
         snprintf(msg, msgn, "out of memory");
@@ -405,6 +406,17 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
     wavefd_progress("acoustic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
         const int keep = n % p->jt == 0, io = n / p->jt;
+        const int snap = sn != NULL && n % sn->jsnap == 0;
+
+        /* a snapshot of p at t_n, or of a velocity's level before t_n
+         * (spec sect. 7) */
+        if (snap && wave_snap_take(sn, sn->comp == ACOUSTIC2D_P ? s.p :
+                                   sn->comp == ACOUSTIC2D_VX ? s.vx : s.vz, NULL,
+                                   p->nz, p->hw, sn->mean ? 1 : 0) != 0) {
+            snprintf(msg, msgn, "writing the snapshots failed");
+            rc = -1;
+            break;
+        }
 
         /* p at t_n; a velocity's level before t_n */
         for (c = 0; keep && c < p->ncomp; c++) {
@@ -413,7 +425,7 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
             if (p->comp[c] == ACOUSTIC2D_P) sample(p, &s, io, oc);
             else sample_v(p, &s, p->comp[c], 0, prev + (size_t)c * (size_t)p->nrec, io, oc);
         }
-        if (n == p->nt - 1 && !p->anyv) break;
+        if (n == p->nt - 1 && !p->anyv && !(sn != NULL && sn->mean)) break;
         if (p->free) images_p(p, &s);
         step_v(p, &s);
         layer_v(p, &s);
@@ -423,6 +435,13 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
             if (p->comp[c] != ACOUSTIC2D_P)
                 sample_v(p, &s, p->comp[c], 1, prev + (size_t)c * (size_t)p->nrec, io,
                          out + (size_t)c * per_comp);
+        }
+        if (snap && sn->mean &&
+            wave_snap_take(sn, sn->comp == ACOUSTIC2D_VX ? s.vx : s.vz, NULL, p->nz,
+                           p->hw, 2) != 0) {
+            snprintf(msg, msgn, "writing the snapshots failed");
+            rc = -1;
+            break;
         }
         if (n == p->nt - 1) break;
         if (p->free) images_v(p, &s);
@@ -434,5 +453,5 @@ int acoustic2d_cpu_run(const acoustic2d_plan *p, float *out, char *msg,
     if (p->flush) wavefd_denormals_restore(mode);
     free(prev);
     state_free(&s);
-    return 0;
+    return rc;
 }

@@ -49,6 +49,17 @@ int acoustic2d_layer_iz(const acoustic2d_plan *p, int c)
     return c < p->ptop ? c : p->nz - 1 - p->npml + (c - p->ptop);
 }
 
+void acoustic2d_snap_shape(const acoustic2d_job *j, int comp, wave_snap *s)
+{
+    s->comp = comp;
+    s->n1   = j->grid.n1 - (comp == ACOUSTIC2D_VZ ? 1 : 0);
+    s->n2   = j->grid.n2 - (comp == ACOUSTIC2D_VX ? 1 : 0);
+    s->k1   = j->free ? 0 : j->npml;
+    s->k2   = j->npml;
+    s->mean = comp != ACOUSTIC2D_P;
+    s->two  = 0;
+}
+
 int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto, int cuda)
 {
     const int64_t hw   = j->order / 2;
@@ -69,6 +80,12 @@ int64_t acoustic2d_need(const acoustic2d_job *j, int has_den, int nto, int cuda)
     need += (nx + nz) * 4 * 4;                                  /* the layer's profiles */
     need += ((int64_t)j->nsrc + j->nrec * j->ncomp) * per * 12; /* the stencils */
     need += (int64_t)j->nrec * j->ncomp * 8;                    /* a velocity's half level */
+    if (j->snap) {
+        wave_snap s;
+
+        acoustic2d_snap_shape(j, j->snapcomp, &s);
+        need += (int64_t)s.n1 * s.n2 * (s.mean ? 12 : 4);       /* one snapshot */
+    }
     if (cuda) {
         need += (int64_t)j->nsrc * per * 24;                    /* the injection by node */
     } else {

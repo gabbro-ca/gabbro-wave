@@ -456,16 +456,25 @@ static void sample_s(const elastic2d_plan *p, const state *s, int comp, int pass
     }
 }
 
+/* the field a snapshot of comp reads; p reads sxx and, as its second,
+ * szz */
+static const wave_real *snap_field(const state *s, int comp)
+{
+    return comp == ELASTIC2D_VX ? s->vx : comp == ELASTIC2D_VZ ? s->vz :
+           comp == ELASTIC2D_SZZ ? s->szz : comp == ELASTIC2D_SXZ ? s->sxz : s->sxx;
+}
+
 /* ---- the driver (spec sect. 3) -------------------------------------- */
 
 int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
                       size_t msgn)
 {
     const size_t one = (size_t)p->nrec * (size_t)p->nto;
+    wave_snap   *sn  = p->snap;
     state        s;
     double      *prev = NULL;
     unsigned     mode = 0;
-    int          n, c;
+    int          n, c, rc = 0;
 
     if (state_alloc(p, &s) != 0) {
         snprintf(msg, msgn, "out of memory");
@@ -483,6 +492,17 @@ int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
     wavefd_progress("elastic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
         const int keep = n % p->jt == 0, io = n / p->jt;
+        const int snap = sn != NULL && n % sn->jsnap == 0;
+
+        /* a snapshot of a velocity at t_n, or of a stress's level
+         * before t_n (spec sect. 7) */
+        if (snap && wave_snap_take(sn, snap_field(&s, sn->comp),
+                                   sn->two ? s.szz : NULL, p->nz, p->hw,
+                                   sn->mean ? 1 : 0) != 0) {
+            snprintf(msg, msgn, "writing the snapshots failed");
+            rc = -1;
+            break;
+        }
 
         /* the velocities at t_n; a stress's level before t_n */
         for (c = 0; keep && c < p->ncomp; c++) {
@@ -492,7 +512,7 @@ int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
             else if (k == ELASTIC2D_VZ) sample(&p->rvz, s.vz, p->nto, io, out + (size_t)c * one);
             else sample_s(p, &s, k, 0, prev + (size_t)c * (size_t)p->nrec, io, NULL);
         }
-        if (n == p->nt - 1 && !p->anys) break;
+        if (n == p->nt - 1 && !p->anys && !(sn != NULL && sn->mean)) break;
         step_s(p, &s);
         layer_s(p, &s);
         inject_s(p, &s, n);
@@ -505,6 +525,13 @@ int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
                 sample_s(p, &s, k, 1, prev + (size_t)c * (size_t)p->nrec, io,
                          out + (size_t)c * one);
         }
+        if (snap && sn->mean &&
+            wave_snap_take(sn, snap_field(&s, sn->comp), sn->two ? s.szz : NULL, p->nz,
+                           p->hw, 2) != 0) {
+            snprintf(msg, msgn, "writing the snapshots failed");
+            rc = -1;
+            break;
+        }
         if (n == p->nt - 1) break;
         step_v(p, &s);
         layer_v(p, &s);
@@ -514,5 +541,5 @@ int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
     if (p->flush) wavefd_denormals_restore(mode);
     free(prev);
     state_free(&s);
-    return 0;
+    return rc;
 }

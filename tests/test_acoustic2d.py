@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W11.
+# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W12.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W11.
+the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W12.
 
 W1 holds the tool in a homogeneous medium to the pressure of a line
 source, the 2-D Green's function convolved with the wavelet, which
@@ -27,7 +27,8 @@ reciprocity under it, a point on it, and the stability bound on the
 model mirrored about it. W11 is the velocity receivers and the
 forces: their closed forms in the whole space and under the free
 surface, reciprocity between a volume source and a force and between
-two forces, and the components side by side. W9 is the cpu/gpu
+two forces, and the components side by side. W12 holds a wavefield
+snapshot to the receivers on its points, to the bit. W9 is the cpu/gpu
 agreement gate, run when
 the build carries the cuda backend and a card is visible, skipped out
 loud otherwise with the tool's own reason (--require-cuda makes the
@@ -959,6 +960,92 @@ def test_w11(h):
     note('W11: the components side by side and in their order, bit for bit; jt= exact')
 
 
+## ---- W12: wavefield snapshots ---------------------------------------------------
+
+def snap_points(comp, free, nx, nz, dx):
+    '''points of a component's grid: inside, at the left and bottom
+    edges of the model, and just under the top.'''
+    sx = 0.5 * dx if comp == 'vx' else 0.0
+    sz = 0.5 * dx if comp == 'vz' else 0.0
+    top = 0.0 if free else dx
+    return [(sx + 20 * dx, sz + 15 * dx), (sx, sz + 9 * dx), (sx + 7 * dx, sz + (nz - 2) * dx),
+            (sx + 31 * dx, sz + top), (sx + 44 * dx, sz + dx)]
+
+
+def w12_run(h, comp, free, extra, nx=61, nz=41, dx=10.0):
+    '''W4's model, a volume source, receivers on the component's points
+    and its snapshots; the gather, the snapshots [snap][x][z], the
+    snapshot file's header text, and the receivers' grid indices.'''
+    vel, rho = hetero_model(nx, nz, dx)
+    pts  = snap_points(comp, free, nx, nz, dx)
+    snap = h.name('snap')
+    args = [h.wavelet(601, 5e-4, 10.0, 0.15), f'vel={h.model(vel, dx, dx)}',
+            f'den={h.model(rho, dx, dx)}', 'sx=203.7', 'sz=151.2', f'recs={h.table(pts)}',
+            f'comp={comp}', f'snapcomp={comp}', f'free={"y" if free else "n"}',
+            'order=6'] + extra
+    g, _ = h.gather(args + [f'snapout={snap}'])
+    with h.rsf.open(h.work / snap) as f:
+        sn = np.array(f.array, dtype='=f4').reshape(f.shape)
+    text = (h.work / snap).read_bytes().split(b'\x0c')[0].decode(errors='replace')
+    idx  = [(int(round((x - (0.5 * dx if comp == 'vx' else 0.0)) / dx)),
+             int(round((z - (0.5 * dx if comp == 'vz' else 0.0)) / dx))) for x, z in pts]
+    return args, np.asarray(g, dtype='=f4'), sn, text, idx
+
+
+def test_w12(h):
+    for comp in ('p', 'vx', 'vz'):
+        for free in (False, True):
+            where = ' under a free surface' if free else ''
+            args, g, sn, text, idx = w12_run(h, comp, free, ['jt=3', 'jsnap=3'])
+            same = all(np.array_equal(g[i], sn[:, i2, i1]) for i, (i2, i1) in enumerate(idx))
+            check(f'W12 {comp}{where}: each receiver is the snapshots at its point, to the bit',
+                  same and sn.shape[0] == g.shape[-1],
+                  f'shapes {g.shape} {sn.shape}; ' + ', '.join(
+                      f'{peak(g[i] - sn[:, i2, i1]):.2e}' for i, (i2, i1) in enumerate(idx)))
+            n1 = 41 - (1 if comp == 'vz' else 0)
+            n2 = 61 - (1 if comp == 'vx' else 0)
+            want = [f'n1={n1}', f'n2={n2}', 'n3=201', 'd3=0.0015',
+                    f'o1={5 if comp == "vz" else 0}', f'o2={5 if comp == "vx" else 0}',
+                    f'acoustic2d_snapcomp="{comp}"']
+            check(f'W12 {comp}{where}: the snapshot file\'s axes', all(w in text for w in want),
+                  text)
+            plain, _ = h.gather([a for a in args if not a.startswith('snapcomp=')])
+            check(f'W12 {comp}{where}: snapout= leaves the gather as it was, bit for bit',
+                  np.array_equal(np.asarray(plain, dtype='=f4'), g))
+        ## jsnap= apart from jt=
+        args, g, sn, _, idx = w12_run(h, comp, True, ['jt=1', 'jsnap=4'])
+        check(f'W12 {comp}: jsnap=4 takes every fourth sample of the full trace, bit for bit',
+              all(np.array_equal(g[i][::4], sn[:, i2, i1]) for i, (i2, i1) in enumerate(idx)))
+    ## the refusals, and the memory the snapshots take
+    base = [a for a in w12_run(h, 'vz', False, [])[0] if not a.startswith('snapcomp=')]
+    for name, extra, want in (('a component it does not have', ['snapcomp=sxx'],
+                               'snapcomp=sxx is not one of p, vx, or vz'),
+                              ('jsnap= under 1', ['jsnap=0'], 'jsnap=0 must be at least 1')):
+        out = h.name('refused')
+        snap = h.name('snap')
+        p   = h.run(base + extra + [f'snapout={snap}', f'out={out}'], expect_fail=True)
+        msg = p.stderr.decode()
+        check(f'W12 {name} is refused', p.returncode != 0 and want in msg, msg)
+        check(f'W12 {name} leaves no output', not (h.work / out).exists() and
+              not (h.work / snap).exists())
+    said = []
+    for extra in ([], ['snapcomp=vz', f'snapout={h.name("snap")}']):
+        p = h.run(base + extra + ['mem=1e-9', f'out={h.name("refused")}'], expect_fail=True)
+        msg = p.stderr.decode()
+        said.append(float(msg.split('holds ')[1].split(' GB')[0]) if 'holds ' in msg else 0.0)
+    ## the need is printed to three figures: half a unit of the third
+    ## figure of each is what the difference can be off by
+    grow = (said[1] - said[0]) * 1073741824.0
+    tol  = 0.005 * (said[0] + said[1]) * 1073741824.0 + 1.0
+    check('W12 the snapshots\' memory is in the need against mem=',
+          abs(grow - 40 * 61 * 12) < tol,
+          f'the need grew by {grow:.0f} bytes, a snapshot of vz and its level are '
+          f'{40 * 61 * 12}, to {tol:.0f}')
+    note('W12: every receiver on a grid point is the snapshots there, to the bit, for p, '
+         'vx and vz, with and without the free surface; jsnap= apart from jt=, the axes, '
+         'the gather unchanged, the refusals')
+
+
 ## ---- W9: the device story, and the cpu/gpu agreement gate ------------------
 
 def test_device(h):
@@ -1019,6 +1106,20 @@ def agree(h, name, args):
           f'{int((k != g).sum())} of {k.size} samples differ, by at most '
           f'{peak(g - k) / peak(k):.3e} of the peak')
     return e
+
+
+def agree_snap(h, name, args):
+    '''one fixture's snapshots on the cpu with denormal numbers kept
+    and on the card: the same bytes (spec sect. 10, W12).'''
+    got = []
+    for dev in (['device=cpu', 'flush=n'], ['device=cuda']):
+        snap = h.name('snap')
+        h.gather(args + dev + [f'snapout={snap}'])
+        with h.rsf.open(h.work / snap) as f:
+            got.append(np.array(f.array, dtype='=f4'))
+    check(f'W9 {name}: the card and the cpu under flush=n write the same snapshots',
+          got[0].shape == got[1].shape and np.array_equal(got[0], got[1]),
+          f'{int((got[0] != got[1]).sum())} of {got[0].size} samples differ')
 
 
 def test_w9(h):
@@ -1090,6 +1191,11 @@ def test_w9(h):
             agree(h, f"W11's force fz read as p{', free' if free else ''}",
                   base + [f'sx={b2[0]}', f'sz={b2[1]}', f'recs={h.table([a2])}',
                           'source=fz']))
+    ## W12's snapshots: p at the nodes, vz as a mean of two levels,
+    ## under the free surface
+    for comp in ('p', 'vz'):
+        agree_snap(h, f"W12's snapshots of {comp}",
+                   [a for a in w12_run(h, comp, True, ['jt=3', 'jsnap=3'])[0]])
     ## the card repeats itself to the bit
     g1, _ = h.gather(many + ['device=cuda'])
     g2, _ = h.gather(many + ['device=cuda'])
@@ -1100,7 +1206,8 @@ def test_w9(h):
 
 GATES = [('W1', test_w1), ('W2', test_w2), ('W3', test_w3), ('W4', test_w4),
          ('W5', test_w5), ('W6', test_w6), ('W7', test_w7), ('W7', test_w7_header),
-         ('W8', test_w8), ('W9', test_w9), ('W10', test_w10), ('W11', test_w11)]
+         ('W8', test_w8), ('W9', test_w9), ('W10', test_w10), ('W11', test_w11),
+         ('W12', test_w12)]
 
 
 def main():

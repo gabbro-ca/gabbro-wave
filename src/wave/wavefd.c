@@ -276,6 +276,30 @@ int wave_stencil_by_node(const wave_stencil *s, int64_t **node, int **ptr,
     return nn;
 }
 
+int wave_snap_take(wave_snap *s, const wave_real *f, const wave_real *f2, int n1p,
+                   int hw, int pass)
+{
+    const int64_t stride = (int64_t)n1p + 2 * hw;
+    int           i1, i2;
+
+    for (i2 = 0; i2 < s->n2; i2++) {
+        const int64_t at = ((int64_t)s->k2 + i2 + hw) * stride + s->k1 + hw;
+
+        for (i1 = 0; i1 < s->n1; i1++) {
+            const size_t t = (size_t)i2 * (size_t)s->n1 + (size_t)i1;
+            /* 0.0 + v is what a receiver's sum makes of a field's
+             * value on its point: the same double, a negative zero
+             * made positive */
+            double       v = 0.0 + (double)f[at + i1];
+
+            if (s->two) v = -0.5 * (v + (0.0 + (double)f2[at + i1]));
+            if (pass == 1) s->prev[t] = v;
+            else s->buf[t] = (float)(pass == 2 ? 0.5 * (s->prev[t] + v) : v);
+        }
+    }
+    return pass == 1 ? 0 : s->put(s->ctx, s->buf, (size_t)s->n1 * (size_t)s->n2);
+}
+
 #ifdef WAVE_X86_CSR
 /* the control register's flush-to-zero and denormals-are-zero bits */
 #define WAVE_CSR_FTZ_DAZ 0x8040u

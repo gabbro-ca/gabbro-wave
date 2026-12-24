@@ -52,6 +52,27 @@ int elastic2d_layer_iz(const elastic2d_plan *p, int c)
     return c < p->ptop ? c : p->nz - 1 - p->npml + (c - p->ptop);
 }
 
+void elastic2d_snap_shape(const elastic2d_job *j, int comp, wave_snap *s,
+                          double *o1, double *o2)
+{
+    /* p, sxx and szz start under a free surface's first row, where
+     * their receivers start (spec sect. 5) */
+    const int node = comp == ELASTIC2D_P || comp == ELASTIC2D_SXX || comp == ELASTIC2D_SZZ;
+    const int top  = node && j->free ? 1 : 0;
+    const int hz   = comp == ELASTIC2D_VZ || comp == ELASTIC2D_SXZ;
+    const int hx   = comp == ELASTIC2D_VX || comp == ELASTIC2D_SXZ;
+
+    s->comp = comp;
+    s->n1   = j->grid.n1 - top - (hz ? 1 : 0);
+    s->n2   = j->grid.n2 - (hx ? 1 : 0);
+    s->k1   = (j->free ? 0 : j->npml) + top;
+    s->k2   = j->npml;
+    s->mean = comp != ELASTIC2D_VX && comp != ELASTIC2D_VZ;
+    s->two  = comp == ELASTIC2D_P;
+    *o1     = top + (hz ? 0.5 : 0.0);
+    *o2     = hx ? 0.5 : 0.0;
+}
+
 int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto, int cuda)
 {
     const int64_t hw   = j->order / 2;
@@ -73,6 +94,13 @@ int64_t elastic2d_need(const elastic2d_job *j, int nmod, int nto, int cuda)
     need += (nx + nz) * 4 * 4 + nx * 4;                         /* the layer's profiles, fsdt */
     need += ((int64_t)j->nsrc + nc * j->nrec) * per * 12;       /* the stencils */
     need += nc * j->nrec * 8;                                   /* a stress's half level */
+    if (j->snap) {
+        wave_snap s;
+        double    o1, o2;
+
+        elastic2d_snap_shape(j, j->snapcomp, &s, &o1, &o2);
+        need += (int64_t)s.n1 * s.n2 * (s.mean ? 12 : 4);       /* one snapshot */
+    }
     if (cuda) {
         need += (int64_t)j->nsrc * per * 24;                    /* the injection by node */
     } else {

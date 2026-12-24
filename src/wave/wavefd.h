@@ -114,6 +114,35 @@ void wave_stencil_free(wave_stencil *s);
 int  wave_stencil_by_node(const wave_stencil *s, int64_t **node, int **ptr,
                           int **pt, float **w);
 
+/* a wavefield snapshot (acoustic2d spec sect. 7): one component's
+ * points within the model, n1 along axis 1 from point k1 of the
+ * padded field and n2 along axis 2 from point k2, written every
+ * jsnap-th step through put as it is taken. a sample is what a
+ * receiver on that point records: the field's value, -1/2 of the sum
+ * of two fields for p (two), or the mean of two half levels (mean),
+ * each in double as a receiver's sum takes it */
+typedef int (*wave_snap_put)(void *ctx, const float *buf, size_t n);
+
+typedef struct {
+    int           n1, n2;       /* points of one snapshot */
+    int           k1, k2;       /* its first point in the padded field */
+    int           jsnap;        /* every jsnap-th step */
+    int           comp;         /* the tool's component */
+    int           mean;         /* the mean of two half levels */
+    int           two;          /* p: -1/2 of the sum of two fields */
+    float        *buf;          /* [n2][n1], one snapshot */
+    double       *prev;         /* [n2][n1], the level before, when mean */
+    wave_snap_put put;
+    void         *ctx;
+} wave_snap;
+
+/* one pass of a snapshot from the field f, and f2 when two, stored on
+ * a padded grid of n1p points along axis 1 with a halo of hw: pass 0
+ * writes the value, pass 1 keeps it in prev, pass 2 writes the mean
+ * of prev and it. returns 0, or put's nonzero code */
+int wave_snap_take(wave_snap *s, const wave_real *f, const wave_real *f2, int n1p,
+                   int hw, int pass);
+
 /* a time loop's arithmetic mode (spec sect. 3, precision): on x86,
  * results and operands below the smallest normal number are taken as
  * zero for the calling thread, since arithmetic on them is some
