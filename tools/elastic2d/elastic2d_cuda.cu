@@ -51,7 +51,13 @@
 
 extern "C" int gb_cuda_probe(const char **reason);
 
-/* what every kernel needs of the plan, passed by value */
+/* what every kernel needs of the plan, passed by value. the weights
+ * stay inside it: at this size the compiler reads them from the
+ * kernel's arguments, and handing them over by pointer, which made
+ * acoustic2d three times faster, measured no gain here and 3 percent
+ * slower at order 8 (2026-12-20). acoustic2d's struct held the
+ * weights at 96 bytes and every thread copied it to its stack
+ * first; if this one is ever made smaller, measure again */
 struct eshape {
     int       nx, nz;       /* padded grid nodes */
     int       hw;           /* the stencil's half width and the halo */
@@ -138,14 +144,14 @@ __global__ void el_step_s_kernel(const float *__restrict__ vx, const float *__re
                                  const float *__restrict__ ldt, const float *__restrict__ mdt,
                                  const float *__restrict__ fsdt, eshape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       ix, iz;
     long long a;
     float     da, db;
 
-    if (idx >= (long long)g.nx * g.nz) return;
-    ix = (int)(idx / g.nz);
-    iz = (int)(idx % g.nz);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nz) return;
+    ix = (int)(idx / (unsigned)g.nz);
+    iz = (int)(idx % (unsigned)g.nz);
     a  = at(g, ix, iz);
     da = dx_bwd(g, vx, a);
     if (iz >= g.top) {
@@ -172,14 +178,14 @@ __global__ void el_layer_sx_kernel(const float *__restrict__ vx, const float *__
                                    const float *__restrict__ xan, const float *__restrict__ xbh,
                                    const float *__restrict__ xah, eshape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       c, ix, iz;
     long long a;
     float     v;
 
-    if (idx >= (long long)g.nlx * g.nz) return;
-    c  = (int)(idx / g.nz);
-    iz = (int)(idx % g.nz);
+    if (idx >= (unsigned)g.nlx * (unsigned)g.nz) return;
+    c  = (int)(idx / (unsigned)g.nz);
+    iz = (int)(idx % (unsigned)g.nz);
     ix = layer_ix(g, c);
     a  = at(g, ix, iz);
     if (xan[ix] != 0.0f) {                          /* d/dx vx at the nodes */
@@ -209,14 +215,14 @@ __global__ void el_layer_sz_kernel(const float *__restrict__ vx, const float *__
                                    const float *__restrict__ zbh, const float *__restrict__ zah,
                                    eshape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       c, ix, iz;
     long long a;
     float     v;
 
-    if (idx >= (long long)g.nx * g.nlz) return;
-    ix = (int)(idx / g.nlz);
-    c  = (int)(idx % g.nlz);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nlz) return;
+    ix = (int)(idx / (unsigned)g.nlz);
+    c  = (int)(idx % (unsigned)g.nlz);
     iz = layer_iz(g, c);
     a  = at(g, ix, iz);
     if (zan[iz] != 0.0f) {                          /* d/dz vz at the nodes */
@@ -285,14 +291,14 @@ __global__ void el_step_v_kernel(const float *__restrict__ sxx, const float *__r
                                  float *__restrict__ vz, const float *__restrict__ bxdt,
                                  const float *__restrict__ bzdt, eshape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       ix, iz;
     long long a;
     float     da, db;
 
-    if (idx >= (long long)g.nx * g.nz) return;
-    ix = (int)(idx / g.nz);
-    iz = (int)(idx % g.nz);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nz) return;
+    ix = (int)(idx / (unsigned)g.nz);
+    iz = (int)(idx % (unsigned)g.nz);
     a  = at(g, ix, iz);
     if (ix < g.nx - 1) {
         da     = dx_fwd(g, sxx, a);
@@ -315,14 +321,14 @@ __global__ void el_layer_vx_kernel(const float *__restrict__ sxx, const float *_
                                    const float *__restrict__ xbh, const float *__restrict__ xah,
                                    eshape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       c, ix, iz;
     long long a;
     float     v;
 
-    if (idx >= (long long)g.nlx * g.nz) return;
-    c  = (int)(idx / g.nz);
-    iz = (int)(idx % g.nz);
+    if (idx >= (unsigned)g.nlx * (unsigned)g.nz) return;
+    c  = (int)(idx / (unsigned)g.nz);
+    iz = (int)(idx % (unsigned)g.nz);
     ix = layer_ix(g, c);
     a  = at(g, ix, iz);
     if (ix < g.nx - 1 && xah[ix] != 0.0f) {         /* d/dx sxx at the vx points */
@@ -346,14 +352,14 @@ __global__ void el_layer_vz_kernel(const float *__restrict__ szz, const float *_
                                    const float *__restrict__ zbh, const float *__restrict__ zah,
                                    eshape g)
 {
-    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned  idx = blockIdx.x * blockDim.x + threadIdx.x;
     int       c, ix, iz;
     long long a;
     float     v;
 
-    if (idx >= (long long)g.nx * g.nlz) return;
-    ix = (int)(idx / g.nlz);
-    c  = (int)(idx % g.nlz);
+    if (idx >= (unsigned)g.nx * (unsigned)g.nlz) return;
+    ix = (int)(idx / (unsigned)g.nlz);
+    c  = (int)(idx % (unsigned)g.nlz);
     iz = layer_iz(g, c);
     a  = at(g, ix, iz);
     if (ix < g.nx - 1 && zan[iz] != 0.0f) {         /* d/dz sxz at the vx points */
@@ -428,6 +434,11 @@ extern "C" int elastic2d_cuda_probe(const char **reason)
     int                n = gb_cuda_probe(reason), k;
 
     if (n < 1) return 0;
+    /* wait for the card asleep, not spinning: the run then holds a
+     * fraction of a core for 3 percent more wall time (measured
+     * 2026-12-20). the flag binds only before the context exists,
+     * and this probe is the first to make one */
+    (void)cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
     err = cudaSetDevice(0);
     for (k = 0; err == cudaSuccess && k < (int)(sizeof fn / sizeof *fn); k++)
         err = cudaFuncGetAttributes(&at_, fn[k]);
@@ -491,6 +502,14 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
         for (r = 0; r < p->hw; r++) g.czr[r][m] = p->czr[r][m];
     }
 
+    /* a kernel numbers its threads in 32 bits: a 64-bit divide per
+     * thread is a call to a routine on the card */
+    if (ngrd > 2147483647LL) {
+        snprintf(msg, msgn, "the padded grid holds %lld points, more than the "
+                 "cuda backend numbers; run device=cpu", ngrd);
+        rc = -1;
+        goto done;
+    }
     /* the injection by node (src/wave) */
     nnode = wave_stencil_by_node(&p->src, &node, &ptr, &esrc, &ew);
     if (nnode < 0) { snprintf(msg, msgn, "out of memory"); rc = -1; goto done; }
