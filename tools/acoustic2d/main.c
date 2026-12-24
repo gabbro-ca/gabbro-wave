@@ -50,6 +50,46 @@ static int inside(const wave_grid *g, double x, double z)
            z >= g->o1 - ez && z <= g->o1 + (g->n1 - 1) * g->d1 + ez;
 }
 
+/* comp=: a comma list of p, vx and vz, each at most once, into
+ * j->comp in its order; names, the list as the header gives it back.
+ * 0, or 1 when refused, the message said */
+static int parse_comp(const char *list, acoustic2d_job *j, char *names, size_t nn)
+{
+    static const char *const known[] = { "p", "vx", "vz" };
+    const char *at = list;
+    size_t      used = 0;
+    int         k, i;
+
+    j->ncomp = 0;
+    names[0] = '\0';
+    for (;;) {
+        const char *end = strchr(at, ',');
+        size_t      len = end != NULL ? (size_t)(end - at) : strlen(at);
+
+        for (k = 0; k < 3; k++) {
+            if (strlen(known[k]) == len && strncmp(at, known[k], len) == 0) break;
+        }
+        if (k == 3 || j->ncomp == ACOUSTIC2D_NCOMP_MAX) {
+            fprintf(stderr, PROG ": comp=%s must be a comma list of p, vx and "
+                    "vz, each at most once\n", list);
+            return 1;
+        }
+        for (i = 0; i < j->ncomp; i++) {
+            if (j->comp[i] == k) {
+                fprintf(stderr, PROG ": comp=%s names %s twice; each of p, vx "
+                        "and vz at most once\n", list, known[k]);
+                return 1;
+            }
+        }
+        j->comp[j->ncomp++] = k;
+        used += (size_t)snprintf(names + used, nn - used, "%s%s",
+                                 j->ncomp > 1 ? "," : "", known[k]);
+        if (end == NULL) break;
+        at = end + 1;
+    }
+    return 0;
+}
+
 /* the points of a table on the top of the model, within a millionth
  * of a cell: under a free surface the pressure there is zero */
 static int on_top(const wave_grid *g, const double *xz, int n)
@@ -92,11 +132,11 @@ int gb_tool_acoustic2d(int argc, char **argv)
     gb_axis         ax;
     float          *wav = NULL, *vel = NULL, *den = NULL, *gather = NULL;
     double         *sxz = NULL, *rxz = NULL;
-    const char     *vpath, *dpath, *spath, *rpath;
+    const char     *vpath, *dpath, *spath, *rpath, *src, *comp;
     double          fpeak = 0.0, fmax = 0.0, wmax = 0.0, o1, kh, eps;
     int64_t         budget, need, total;
     int             have_plan = 0, have_xz, nto, i, cuda = 0, rc = 0;
-    char            msg[256];
+    char            msg[256], names[16];
 
     gb_error_clear(&e);
     memset(&j, 0, sizeof j);
@@ -139,6 +179,8 @@ int gb_tool_acoustic2d(int argc, char **argv)
     j.jt    = gbcli_int  (&a, "jt",    1);
     j.flush = gbcli_bool (&a, "flush", 1);
     j.free  = gbcli_bool (&a, "free",  0);
+    src     = gbcli_str  (&a, "source", "volume");
+    comp    = gbcli_str  (&a, "comp",   "p");
     have_xz = gbcli_has(&a, "sx") || gbcli_has(&a, "sz");
 
     if (vpath == NULL) {
@@ -158,6 +200,15 @@ int gb_tool_acoustic2d(int argc, char **argv)
         rc = fail_msg("sx= and sz= go together");
         goto done;
     }
+    if (strcmp(src, "volume") == 0)  j.source = ACOUSTIC2D_VOLUME;
+    else if (strcmp(src, "fx") == 0) j.source = ACOUSTIC2D_FX;
+    else if (strcmp(src, "fz") == 0) j.source = ACOUSTIC2D_FZ;
+    else {
+        fprintf(stderr, PROG ": source=%s is not volume, fx or fz\n", src);
+        rc = 1;
+        goto done;
+    }
+    if (parse_comp(comp, &j, names, sizeof names) != 0) { rc = 1; goto done; }
     if (j.order < 2 || j.order > WAVEFD_ORDER_MAX || j.order % 2 != 0) {
         fprintf(stderr, PROG ": order=%d must be even, from 2 to %d\n",
                 j.order, WAVEFD_ORDER_MAX);
@@ -220,6 +271,16 @@ int gb_tool_acoustic2d(int argc, char **argv)
     if (j.grid.n1 < j.order || j.grid.n2 < j.order) {
         fprintf(stderr, PROG ": the model is %d by %d nodes, fewer than "
                 "order=%d on an axis\n", j.grid.n1, j.grid.n2, j.order);
+        rc = 1;
+        goto done;
+    }
+    /* a velocity grid holds one point fewer than the nodes */
+    for (i = 0; i < j.ncomp; i++) if (j.comp[i] != ACOUSTIC2D_P) break;
+    if ((i < j.ncomp || j.source != ACOUSTIC2D_VOLUME) &&
+        (j.grid.n1 < j.order + 1 || j.grid.n2 < j.order + 1)) {
+        fprintf(stderr, PROG ": the model is %d by %d nodes, fewer than "
+                "order=%d plus one on an axis, which a force or a velocity "
+                "component needs\n", j.grid.n1, j.grid.n2, j.order);
         rc = 1;
         goto done;
     }
@@ -339,15 +400,23 @@ int gb_tool_acoustic2d(int argc, char **argv)
                 2.0 * 3.14159265358979323846 / kh, p.cmin, fmax, j.order,
                 100.0 * eps);
     }
-    /* points on a free surface fire and read nothing (spec sect. 6) */
+    /* points on a free surface fire and read nothing (spec sect. 6): a
+     * volume source or a force along x, and p or vx; a force along z
+     * and vz do */
     if (j.free) {
-        const int ks = on_top(&j.grid, sxz, j.nsrc), kr = on_top(&j.grid, rxz, j.nrec);
+        int       pvx = 0, ks, kr;
+
+        for (i = 0; i < j.ncomp; i++) if (j.comp[i] != ACOUSTIC2D_VZ) pvx = 1;
+        ks = j.source != ACOUSTIC2D_FZ ? on_top(&j.grid, sxz, j.nsrc) : 0;
+        kr = pvx ? on_top(&j.grid, rxz, j.nrec) : 0;
 
         if (ks > 0 || kr > 0) {
             fprintf(stderr, PROG ": %d of %d sources and %d of %d receivers "
                     "lie on the free surface z=%g, where the pressure is "
-                    "zero: they fire and read nothing; a point under it, "
-                    "however shallow, does\n", ks, j.nsrc, kr, j.nrec,
+                    "zero: they fire and read nothing (a source=volume or "
+                    "fx there, p or vx read there); a point under it, "
+                    "however shallow, does, and so do fz and vz on it\n",
+                    ks, j.nsrc, kr, j.nrec,
                     j.grid.o1);
         }
     }
@@ -362,7 +431,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
         }
     }
 
-    gather = malloc((size_t)j.nrec * (size_t)nto * sizeof *gather);
+    gather = malloc((size_t)j.ncomp * (size_t)j.nrec * (size_t)nto * sizeof *gather);
     if (gather == NULL) { rc = fail_msg("out of memory"); goto done; }
 
     out = gbcli_open_output(&a, 1, &e);
@@ -376,8 +445,13 @@ int gb_tool_acoustic2d(int argc, char **argv)
     ax.d = j.dt * (double)j.jt;
     if (gb_axis_set(out, 1, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
     ax.n = j.nrec; ax.d = 1.0; ax.o = 0.0; ax.label = "Receiver"; ax.unit = "";
-    if (gb_axis_set(out, 2, ax, &e) != 0 ||
-        gb_format_set(out, GB_NATIVE_FLOAT, &e) != 0) {
+    if (gb_axis_set(out, 2, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
+    if (j.ncomp > 1) {
+        ax.n = j.ncomp; ax.label = "Component";
+        if (gb_axis_set(out, 3, ax, &e) != 0) { rc = gbcli_fail(PROG, &e); goto done; }
+    }
+    if (gb_format_set(out, GB_NATIVE_FLOAT, &e) != 0 ||
+        gb_put_string(out, "acoustic2d_comp", names, &e) != 0) {
         rc = gbcli_fail(PROG, &e);
         goto done;
     }
@@ -392,7 +466,7 @@ int gb_tool_acoustic2d(int argc, char **argv)
         rc = fail_msg(msg);
         goto done;
     }
-    if (gb_write_floats(out, gather, (size_t)j.nrec * (size_t)nto, &e) < 0) {
+    if (gb_write_floats(out, gather, (size_t)j.ncomp * (size_t)j.nrec * (size_t)nto, &e) < 0) {
         rc = gbcli_fail(PROG, &e);
         goto done;
     }

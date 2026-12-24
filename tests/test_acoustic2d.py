@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W10.
+# the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W11.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W10.
+the acoustic2d gates: docs/specs/acoustic2d-v1.md sect. 8, W1 to W11.
 
 W1 holds the tool in a homogeneous medium to the pressure of a line
 source, the 2-D Green's function convolved with the wavelet, which
@@ -24,7 +24,11 @@ the linearity and time invariance of the loop, W8 the refusals, each
 leaving no output behind. W10 is the free surface: the method of
 images in closed form and on the grid, the layer beside it,
 reciprocity under it, a point on it, and the stability bound on the
-model mirrored about it. W9 is the cpu/gpu agreement gate, run when
+model mirrored about it. W11 is the velocity receivers and the
+forces: their closed forms in the whole space and under the free
+surface, reciprocity between a volume source and a force and between
+two forces, and the components side by side. W9 is the cpu/gpu
+agreement gate, run when
 the build carries the cuda backend and a card is visible, skipped out
 loud otherwise with the tool's own reason (--require-cuda makes the
 skip a failure, the agreement target's setting); beside it, on every
@@ -69,6 +73,8 @@ TOL_W10L = 1e-3             # what the layer returns beside the surface (W3's)
 MIN_W10L = 1e-1             # what bare edges return beside it, at least
 TOL_W10R = 1e-4             # reciprocity under the surface (W4's)
 TOL_W10S = 1e-5             # the limit a refusal names, against this file's
+TOL_W11C = 1e-2             # velocity and force in closed form, of each trace's peak (W1's)
+TOL_W11R = 1e-4             # reciprocity across the two kinds, of the peak (W4's)
 
 
 def check(name, ok, detail=''):
@@ -173,13 +179,20 @@ class harness:
         return p
 
     def gather(self, args):
-        '''run to a fresh output; the gather as [receiver][sample], and
-        the run's stderr.'''
+        '''run to a fresh output; the gather as [receiver][sample], or
+        [component][receiver][sample] with several, and the run's
+        stderr.'''
         out = self.name('out')
         p   = self.run(args + [f'out={out}', 'pack=y'])
         with self.rsf.open(self.work / out) as f:
             g = np.array(f.array, dtype='=f8').reshape(f.shape)
         return g, p.stderr.decode()
+
+    def header(self, args):
+        '''run to a fresh output; its header's text.'''
+        out = self.name('hdr')
+        self.run(args + [f'out={out}', 'pack=y'])
+        return (self.work / out).read_bytes().split(b'\x0c')[0].decode(errors='replace')
 
 
 ## ---- references, written here from the literature -----------------------
@@ -213,6 +226,32 @@ def line_source(t, r, c, rho, freq, t0, nq=1200):
     y    = 0.5 * ymax * (x[None, :] + 1.0)
     f    = 2.0 * ricker_dt(tau[:, None] - y * y, freq, t0) / np.sqrt(y * y + 2.0 * r / c)
     return rho / (2.0 * np.pi) * 0.5 * ymax[:, 0] * (f * w[None, :]).sum(axis=1)
+
+
+def line_source_dr(t, r, c, freq, t0, nq=1200):
+    '''d/dr of [G * q](r, t), q the ricker, by W1's substitution,
+
+        [G * q] = (1 / 2 pi) int_0^Y 2 q(t - r/c - y^2) / sqrt(y^2 + 2 r/c) dy,
+
+    differentiated in r under the integral. the end point's term
+    carries q at the wavelet's first instant, which is nil. a volume
+    source's velocity is -grad [G * q] and a force's pressure is
+    -d/de [G * F] (spec sect. 8, W11).'''
+    x, w = np.polynomial.legendre.leggauss(nq)
+    tau  = np.maximum(t - r / c, 0.0)
+    ymax = np.sqrt(tau)[:, None]
+    y    = 0.5 * ymax * (x[None, :] + 1.0)
+    s    = tau[:, None] - y * y
+    d    = y * y + 2.0 * r / c
+    f    = 2.0 * (-ricker_dt(s, freq, t0) / c / np.sqrt(d) - ricker(s, freq, t0) / c / d ** 1.5)
+    return 1.0 / (2.0 * np.pi) * 0.5 * ymax[:, 0] * (f * w[None, :]).sum(axis=1)
+
+
+def three_mean(g):
+    '''(g[n-1] + 2 g[n] + g[n+1]) / 4 for n up to the last but one,
+    g[-1] = 0: the two time means of spec sect. 3 (W11).'''
+    before = np.concatenate([np.zeros(g.shape[:-1] + (1,)), g[..., :-2]], axis=-1)
+    return 0.25 * (before + 2.0 * g[..., :-1] + g[..., 1:])
 
 
 def taylor_coef(order):
@@ -609,6 +648,11 @@ def test_w8(h):
         ('a run past mem=',         ok + ['mem=1e-6'],                                     'more than the'),
         ('a parameter it does not have', ok + ['nosuch=1'],                                "no option named 'nosuch'"),
         ('a device it does not know', ok + ['device=gpu'],                                 'device=gpu'),
+        ('a source it does not know', ok + ['source=dipole'],                              'source=dipole is not one of volume, fx, or fz'),
+        ('a component it does not know', ok + ['comp=p,q'],                                'comp=p,q must be a comma list of p, vx and vz'),
+        ('a component twice',       ok + ['comp=vz,p,vz'],                                 'comp=vz,p,vz names vz twice'),
+        ('a velocity on too small a model', [wav, f'vel={h.model(np.full((41, 8), c), dx, dx)}', f'recs={h.table([(100.0, 20.0)])}', 'sx=200', 'sz=20', 'order=8', 'comp=vz'], 'fewer than order=8 plus one on an axis'),
+        ('a force on too small a model', [wav, f'vel={h.model(np.full((41, 8), c), dx, dx)}', f'recs={h.table([(100.0, 20.0)])}', 'sx=200', 'sz=20', 'order=8', 'source=fx'], 'fewer than order=8 plus one on an axis'),
     ]
     for name, args, want in cases:
         out = h.name('refused')
@@ -787,6 +831,134 @@ def test_w10(h):
          'model; bounded 1 percent under it, orders 4 and 8')
 
 
+## ---- W11: velocity receivers and forces ------------------------------------
+
+def w11_whole_fixture(h, extra):
+    '''W1's medium, a source at its centre, oblique receivers on and
+    between nodes.'''
+    c, rho = 2000.0, 1300.0
+    recs   = [(900.0, 650.0), (650.0, 852.5), (812.5, 812.5), (701.3, 388.7)]
+    args   = [h.wavelet(2001, 2.5e-4, 12.0, 0.125),
+              f'vel={h.model(np.full((241, 241), c), 5.0, 5.0)}',
+              f'den={h.model(np.full((241, 241), rho), 5.0, 5.0)}',
+              f'recs={h.table(recs)}', 'sx=600', 'sz=600', 'order=8'] + extra
+    return args, c, (600.0, 600.0), recs
+
+
+def w11_mixed_fixture(h, order, free):
+    '''W4's heterogeneous model; a and b between nodes, b on the
+    surface under a free one.'''
+    vel, rho = hetero_model(121, 101, 10.0)
+    a  = (203.7, 151.2)
+    b  = (871.9, 0.0) if free else (871.9, 618.4)
+    base = [h.wavelet(2001, 5e-4, 8.0, 1.5 / 8.0), f'vel={h.model(vel, 10.0, 10.0)}',
+            f'den={h.model(rho, 10.0, 10.0)}', f'order={order}'] + (['free=y'] if free else [])
+    return base, a, b
+
+
+def test_w11(h):
+    t = 2.5e-4 * np.arange(2001)
+    ## in closed form: a volume source's velocity, a force's pressure
+    worst = 0.0
+    args, c, src, recs = w11_whole_fixture(h, ['comp=vx,vz'])
+    g, _ = h.gather(args)
+    for i, (x, z) in enumerate(recs):
+        r  = np.hypot(x - src[0], z - src[1])
+        dr = line_source_dr(t, r, c, 12.0, 0.125)
+        for k, (name, ref) in enumerate((('vx', -(x - src[0]) / r * dr),
+                                         ('vz', -(z - src[1]) / r * dr))):
+            e = peak(g[k, i] - ref) / peak(ref)
+            worst = max(worst, e)
+            check(f'W11 {name} of a volume source at receiver {i + 1} in closed form',
+                  e < TOL_W11C, f'largest error {e:.3e} of the peak, gate {TOL_W11C:g}')
+    for force, axis in (('fx', 0), ('fz', 1)):
+        args, c, src, recs = w11_whole_fixture(h, [f'source={force}'])
+        g, _ = h.gather(args)
+        for i, (x, z) in enumerate(recs):
+            r   = np.hypot(x - src[0], z - src[1])
+            ref = -((x, z)[axis] - src[axis]) / r * line_source_dr(t, r, c, 12.0, 0.125)
+            e   = peak(g[i] - ref) / peak(ref)
+            worst = max(worst, e)
+            check(f'W11 p of a force {force} at receiver {i + 1} in closed form',
+                  e < TOL_W11C, f'largest error {e:.3e} of the peak, gate {TOL_W11C:g}')
+    note(f'W11: a volume source\'s velocity and a force\'s pressure in closed form, '
+         f'largest error {worst:.2e} of each trace\'s peak (gate {TOL_W11C:g})')
+
+    ## under the free surface: the source less its image, v_z on the surface
+    args, c, rho, src, _ = w10_images_fixture(h)
+    recs = [(900.0, 0.0), (900.0, 2.1), (680.3, 31.7), (812.5, 120.0), (1000.0, 47.3)]
+    args = [a for a in args if not a.startswith('recs=')] + [f'recs={h.table(recs)}',
+                                                             'comp=vx,vz']
+    g, _ = h.gather(args)
+    worst = 0.0
+    for i, (x, z) in enumerate(recs):
+        r1, r2 = np.hypot(x - src[0], z - src[1]), np.hypot(x - src[0], z + src[1])
+        d1, d2 = line_source_dr(t, r1, c, 12.0, 0.125), line_source_dr(t, r2, c, 12.0, 0.125)
+        refs   = (-(x - src[0]) / r1 * d1 + (x - src[0]) / r2 * d2,
+                  -(z - src[1]) / r1 * d1 + (z + src[1]) / r2 * d2)
+        for k, name in enumerate(('vx', 'vz')):
+            if z == 0.0 and name == 'vx':
+                check('W11 vx on the free surface reads nothing, to the bit',
+                      not g[k, i].any(), f'peak {peak(g[k, i]):.3e}')
+                continue
+            e = peak(g[k, i] - refs[k]) / peak(refs[k])
+            worst = max(worst, e)
+            check(f'W11 {name} under the free surface at z={z} m against the source and its image',
+                  e < TOL_W11C, f'largest error {e:.3e} of the peak, gate {TOL_W11C:g}')
+    note(f'W11: the velocity under the free surface, v_z on it included, largest '
+         f'error {worst:.2e} of each trace\'s peak (gate {TOL_W11C:g})')
+
+    ## reciprocity across the two kinds, and between two forces
+    worst = 0.0
+    for order, free in ((4, False), (8, False), (8, True)):
+        base, a, b = w11_mixed_fixture(h, order, free)
+        where = ' under the free surface, b on it' if free else ''
+        for comp, force in (('vz', 'fz'), ('vx', 'fx')):
+            if free and comp == 'vx':
+                continue
+            g1, _ = h.gather(base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}',
+                                     f'comp={comp}'])
+            g2, _ = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([a])}',
+                                     f'source={force}'])
+            e = peak(g1[..., :-1] + three_mean(g2)) / peak(g1)
+            worst = max(worst, e)
+            check(f'W11 order={order}{where}: a volume source read as {comp} is a force '
+                  f'{force} read as p, by the three-sample mean',
+                  e < TOL_W11R, f'differ by {e:.3e} of the peak, gate {TOL_W11R:g}')
+        if not free:
+            g1, _ = h.gather(base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b])}',
+                                     'source=fz', 'comp=vx'])
+            g2, _ = h.gather(base + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([a])}',
+                                     'source=fx', 'comp=vz'])
+            e = peak(g1 - g2) / peak(g1)
+            worst = max(worst, e)
+            check(f'W11 order={order}: fz read as vx is fx read as vz, swapped',
+                  e < TOL_W11R, f'differ by {e:.3e} of the peak, gate {TOL_W11R:g}')
+    note(f'W11: reciprocity across the two kinds and between two forces, '
+         f'{worst:.1e} of the peak (gate {TOL_W11R:g})')
+
+    ## the components side by side, and jt=
+    base, a, b = w11_mixed_fixture(h, 6, False)
+    one  = base + [f'sx={a[0]}', f'sz={a[1]}', f'recs={h.table([b, (333.3, 444.4)])}']
+    all3, _ = h.gather(one + ['comp=p,vx,vz'])
+    each = [h.gather(one + [f'comp={k}'])[0] for k in ('p', 'vx', 'vz')]
+    check('W11 comp=p,vx,vz is the three side by side, bit for bit',
+          all(np.array_equal(all3[k], each[k]) for k in range(3)))
+    rev, _ = h.gather(one + ['comp=vz,p'])
+    check('W11 the components are in the order comp= names them',
+          np.array_equal(rev[0], each[2]) and np.array_equal(rev[1], each[0]))
+    vj, _ = h.gather(one + ['comp=vz', 'jt=7'])
+    check('W11 jt= keeps every jt-th velocity sample exactly',
+          np.array_equal(vj, each[2][:, ::7]), f'shapes {vj.shape} {each[2][:, ::7].shape}')
+    text = h.header(one + ['comp=p,vx,vz'])
+    check('W11 the header names the components and axis 3',
+          'acoustic2d_comp="p,vx,vz"' in text and 'n3=3' in text and 'Component' in text, text)
+    text = h.header(one + ['comp=vz'])
+    check('W11 one component writes no axis 3', 'n3=' not in text and
+          'acoustic2d_comp="vz"' in text, text)
+    note('W11: the components side by side and in their order, bit for bit; jt= exact')
+
+
 ## ---- W9: the device story, and the cpu/gpu agreement gate ------------------
 
 def test_device(h):
@@ -904,6 +1076,20 @@ def test_w9(h):
                   w10 + [f'sx={a[0]}', 'sz=3.7', f'recs={h.table([b])}']),
             agree(h, f"W10's reciprocity, order={order}, b to a",
                   w10 + [f'sx={b[0]}', f'sz={b[1]}', f'recs={h.table([(a[0], 3.7)])}']))
+    ## W11's fixtures: velocities and forces, in the whole space and
+    ## under the free surface
+    worst['W11 velocity'] = agree(h, "W11's velocity of a volume source",
+                                  w11_whole_fixture(h, ['comp=p,vx,vz', 'jt=3'])[0])
+    worst['W11 force'] = agree(h, "W11's pressure of a force fz",
+                               w11_whole_fixture(h, ['source=fz', 'comp=vz,p'])[0])
+    for free in (False, True):
+        base, a2, b2 = w11_mixed_fixture(h, 8, free)
+        worst[f'W11 mixed{" free" if free else ""}'] = max(
+            agree(h, f"W11's volume source read as vz{', free' if free else ''}",
+                  base + [f'sx={a2[0]}', f'sz={a2[1]}', f'recs={h.table([b2])}', 'comp=vz']),
+            agree(h, f"W11's force fz read as p{', free' if free else ''}",
+                  base + [f'sx={b2[0]}', f'sz={b2[1]}', f'recs={h.table([a2])}',
+                          'source=fz']))
     ## the card repeats itself to the bit
     g1, _ = h.gather(many + ['device=cuda'])
     g2, _ = h.gather(many + ['device=cuda'])
@@ -914,7 +1100,7 @@ def test_w9(h):
 
 GATES = [('W1', test_w1), ('W2', test_w2), ('W3', test_w3), ('W4', test_w4),
          ('W5', test_w5), ('W6', test_w6), ('W7', test_w7), ('W7', test_w7_header),
-         ('W8', test_w8), ('W9', test_w9), ('W10', test_w10)]
+         ('W8', test_w8), ('W9', test_w9), ('W10', test_w10), ('W11', test_w11)]
 
 
 def main():

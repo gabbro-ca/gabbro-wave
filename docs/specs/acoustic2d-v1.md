@@ -15,7 +15,10 @@ measured, and the denormal flush of sect. 3 became the parameter
 the card's speed, measured before and after. Amended 2026-12-21 10:59 MST, before
 its code: the free surface, `free=`, in sect. 1, 2, 4, 5, 6, 7, 8
 (gate W10), 9, 10, 11 and 12; and in sect. 9, where the adjoint is
-written, by the maintainer's ruling of 2026-12-21.* It governs the tool
+written, by the maintainer's ruling of 2026-12-21. Amended 2026-12-21 11:13 MST, before its
+code: receivers of particle velocity, `comp=`, and the force sources
+that are their counterparts, `source=`, in sect. 1, 2, 3, 4, 6, 7, 8
+(gate W11), 9, 10, 11 and 12.* It governs the tool
 `acoustic2d`, item 1 of phase 11's order of work (the core's ADR
 0070), and its CUDA backend, item 2 (sect. 10). The engine is the one
 the core's ADR 0079 builds full-waveform inversion on, and sect. 9
@@ -49,14 +52,17 @@ $$
   + \frac{\partial v_x}{\partial x} + \frac{\partial v_z}{\partial z}
   = \sum_s q_s(t)\,\delta(\mathbf{x}-\mathbf{x}_s),
 \qquad
-\rho\frac{\partial v_x}{\partial t} = -\frac{\partial p}{\partial x},
+\rho\frac{\partial v_x}{\partial t} = -\frac{\partial p}{\partial x} + f_x,
 \qquad
-\rho\frac{\partial v_z}{\partial t} = -\frac{\partial p}{\partial z}.
+\rho\frac{\partial v_z}{\partial t} = -\frac{\partial p}{\partial z} + f_z.
 $$
 
 The source $q_s(t)$ is a **volume injection rate** per unit length of
 the line source, in $\mathrm{m^2/s}$: the wavelet the tool is given.
-Eliminating the velocity gives the second-order equation the pressure
+With `source=fx` or `fz` the source is instead a **line force** per
+unit length, $\mathbf{f} = F(t)\,\hat{\mathbf e}\,\delta(\mathbf{x}-\mathbf{x}_s)$
+in N/m along $x$ or $z$ (down), as the elastic tool's forces are, and
+the wavelet is $F(t)$ (*added 2026-12-21 11:13 MST*). Eliminating the velocity gives the second-order equation the pressure
 satisfies,
 
 $$
@@ -67,9 +73,11 @@ $$
 
 so with no density given ($\rho = 1\ \mathrm{kg/m^3}$) the tool solves
 the constant-density wave equation
-$c^{-2}\,\partial_t^2 p - \nabla^2 p = \dot q\,\delta$. The fields are
+$c^{-2}\,\partial_t^2 p - \nabla^2 p = \dot q\,\delta$; a force
+enters it as $-\nabla\cdot(\mathbf f/\rho)$. The fields are
 at rest before the wavelet's first sample. The output is the pressure
-at the receivers, in Pa for SI inputs. With `free=y` the top of the
+at the receivers, in Pa for SI inputs, or with `comp=` the particle
+velocity's components in m/s, or several of the three. With `free=y` the top of the
 model, $z = o_1$, is a free surface, $p = 0$ there (sect. 5); by
 default it is not, and the layer of sect. 5 is on all four sides.
 
@@ -80,12 +88,12 @@ $x$ is on axis 2, as the core's `ttfield` reads a velocity model.
 
 | file | shape | meaning |
 |---|---|---|
-| the input (positional, or stdin) | `n1` = $n_t$ samples at `d1` = $\Delta t$ from `o1`; `n2` = 1 or the number of sources | the wavelet $q(t)$, the core's `wavelet` tool's output. One trace is fired at every source; else trace $s$ is fired at source $s$ |
+| the input (positional, or stdin) | `n1` = $n_t$ samples at `d1` = $\Delta t$ from `o1`; `n2` = 1 or the number of sources | the wavelet $q(t)$, or $F(t)$ with a force, the core's `wavelet` tool's output. One trace is fired at every source; else trace $s$ is fired at source $s$ |
 | `vel=` | `n1` = $n_z$ at `d1` = $\Delta z$ from `o1`; `n2` = $n_x$ at `d2` = $\Delta x$ from `o2` | the velocity $c$ in m/s, positive and finite |
 | `den=` (optional) | the shape and sampling of `vel=` | the density $\rho$ in $\mathrm{kg/m^3}$, positive and finite; 1 everywhere when omitted |
 | `srcs=`, or `sx=` and `sz=` | `n1` = 2, `n2` = sources | source coordinates $(x, z)$ in metres; `sx=`, `sz=` name one source |
 | `recs=` | `n1` = 2, `n2` = receivers | receiver coordinates $(x, z)$ in metres |
-| the output | `n1` = $\lfloor (n_t-1)/j_t \rfloor + 1$ at `d1` = $j_t\,\Delta t$ from the wavelet's `o1`; `n2` = receivers | the pressure at each receiver |
+| the output | `n1` = $\lfloor (n_t-1)/j_t \rfloor + 1$ at `d1` = $j_t\,\Delta t$ from the wavelet's `o1`; `n2` = receivers; `n3` = the components, when `comp=` names more than one | the pressure at each receiver, or each component `comp=` names, in its order |
 
 **The wavelet's time axis is the modelling time axis.** The time step
 is the wavelet's `d1`, the number of steps is its `n1`, and the tool
@@ -99,7 +107,10 @@ Parameters: `order=4` (the spatial order, even, 2 to 16), `npml=20`
 (cells of absorbing layer on each side; 0 leaves the reflecting edge
 of sect. 3), `pmlr=1e-6` (the layer's theoretical
 reflection coefficient at normal incidence, sect. 5), `free=n` (a
-free surface on top, sect. 5), `jt=1`, `mem=`
+free surface on top, sect. 5), `source=volume` (`volume`, or a force
+`fx` or `fz`), `comp=p` (a comma list of `p`, `vx` and `vz`, each at
+most once, written on axis 3 in that order and named in the header
+key `acoustic2d_comp`, as the elastic tool does), `jt=1`, `mem=`
 (the gigabytes the run may hold, sect. 7), `flush=y` (sect. 3),
 `device=auto` (sect. 10) and the universal `verbose=`.
 
@@ -161,6 +172,24 @@ the two wavelet samples around it, which keeps the scheme second order
 in time with the wavelet sampled where the pressure is. Sample $n$ of
 the output is $R\,p^n$ for $n = 0, j_t, 2 j_t, \dots$. $J$ and $R$ are
 sect. 4's.
+
+**Forces and velocities.** *Added 2026-12-21 11:13 MST.* A force enters the velocity
+update, which steps from $t_{n-1/2}$ to $t_{n+1/2}$ and so is centred
+on $t_n$, with the wavelet's own sample $n$ and nothing averaged, as
+the elastic tool's explosion enters its stresses:
+
+$$
+v_z^{n+1/2} = v_z^{n-1/2} - \Delta t\; b_z\, D_z^+ p^n + \Delta t\; b_z\, J_z F^n
+$$
+
+for `fz`, and the same along $x$ for `fx`; $J_x$, $J_z$ are sect. 4's
+tables on the two velocity grids. Sample $n$ of a velocity component
+is the mean of the two half levels around $t_n$,
+$\tfrac12 R_z\big(v_z^{n-1/2} + v_z^{n+1/2}\big)$, which is $v_z(t_n)$
+to second order: every component of the output is on the time axis
+the output states, and a pressure and a velocity trace of one file
+can be summed sample by sample. The last sample takes one more
+velocity half step, which no pressure sample sees.
 
 **Precision.** The fields and the arithmetic of the time loop are
 single precision, as the files are; the setup (the coefficients, the
@@ -232,6 +261,20 @@ spread by the same Lagrange polynomial, and sampling with them is
 that polynomial through the odd extension of the field, so both keep
 the scheme's order up to the surface, and $R$ is still $J$'s
 transpose times the cell area. *Added 2026-12-21 10:59 MST.*
+
+**Forces and velocity receivers** (*added 2026-12-21 11:13 MST*) use the same weights
+on the grid of their component: $v_x$'s points, half a cell along $x$
+from the nodes, and $v_z$'s, half a cell along $z$. A force is spread
+with $w_i w_j\,/(\Delta x\,\Delta z)$, scaled by the buoyancy at each
+point as the velocity update scales it; a receiver reads its
+component's points with $w_i w_j$. Under a free surface $v_x$ is odd
+about it, as $p$ is, and $v_z$ even, so their stencils fold with the
+sign turned and kept: point $j$ of $v_z$, at $(j+\tfrac12)\Delta z$,
+takes $w_j + w_{-1-j}$. A $v_z$ receiver on the surface reads the
+value there of the even extension, which is not zero, and a vertical
+force on it is the limit of a buried one and its image; $v_x$ and a
+horizontal force on it read and fire nothing, as $p$ and a volume
+source do.
 
 ## 5. The absorbing boundary
 
@@ -391,13 +434,20 @@ pressure on the surface is held at zero, so a source on it fires
 nothing and a receiver on it reads zeros, which is the right answer
 and not an error. One line says how many sources and how many
 receivers lie on it (within $10^{-6}$ of a cell), and that a point
-under it, however shallow, does fire and record.
+under it, however shallow, does fire and record. *Since 2026-12-21 11:13 MST:* the
+sources counted are volume sources and forces along $x$, the
+receivers counted are those whose components include $p$ or $v_x$;
+a vertical force and $v_z$ on the surface are not zero.
 
 **Also refused:** a `vel=` or `den=` that is not float, not 2-D, or
 holds a value that is not positive and finite; a `den=` whose shape or
 sampling differs from `vel=`; `order=` not even or outside 2 to 16; a
 model with fewer than `order` nodes on an axis; `npml` or `jt` out of
-range; `pmlr` outside $(0, 1)$; no source, or both `srcs=` and
+range; `pmlr` outside $(0, 1)$; `source=` not `volume`, `fx` or
+`fz`, or `comp=` naming anything but `p`, `vx` and `vz`, or one of
+them twice (*added 2026-12-21 11:13 MST*); with a force or a velocity component, a
+model with fewer than `order` + 1 nodes on an axis, since the
+velocity grids hold one point fewer; no source, or both `srcs=` and
 `sx=`/`sz=`; no `recs=`; a coordinate table that is not `n1` = 2; a
 source or receiver outside the model; a wavelet with fewer than two
 samples, a `d1` that is not positive, or an `n2` that is neither 1 nor
@@ -409,7 +459,8 @@ The run holds the wavelet, the output, and on the padded grid three
 fields and three coefficient arrays ($\kappa\,\Delta t$,
 $b_x\,\Delta t$, $b_z\,\Delta t$), single precision, plus the layer's
 memory variables on the layers alone. With `free=y` the padded grid
-has no layer rows above the model. The need is stated against
+has no layer rows above the model. A velocity component or a force
+adds its table, and the gather holds every component `comp=` names. The need is stated against
 `mem=` before anything is allocated. One call runs one process on one
 core; many shots are many calls, which the flow engine's pool runs
 side by side.
@@ -564,6 +615,61 @@ each when the gate first passes.
   $5.6\times10^{-6}$ (reciprocity at order 8) of the peak, and the
   same bytes under `flush=n`.*
 
+- **W11, velocity receivers and forces** (`comp=`, `source=`,
+  sect. 3 and 4). *Added 2026-12-21 11:13 MST, before their code.* Five parts.
+  - *In closed form.* W1's medium. The velocity of a volume source is
+    $\mathbf v = -\nabla[G * q]$ (from $\rho\,\partial_t\mathbf v =
+    -\nabla p$ and W1's $p$), and the pressure of a force along
+    $\hat{\mathbf e}$ is $p = -\partial_e[G * F]$, the derivative taken
+    at the receiver; both are written in the test by W1's substitution,
+    differentiated in $r$ under the integral. Receivers on nodes and
+    between them, along an axis and oblique, $v_x$ and $v_z$ of a
+    volume source, $p$ of `fx` and of `fz`. Gate: **1 percent** of
+    each trace's peak at `order=8`, W1's, with the velocity compared at
+    the output's own times (sect. 3). The same under a free surface,
+    against the source less its image (W10's first part), with $v_z$
+    and $v_x$ receivers on the surface and under it.
+  - *Reciprocity between the two kinds.* From the scheme alone (sect.
+    9): a volume source at $A$ read as $v_z$ at $B$ gives $g_1$, a
+    force `fz` at $B$ read as $p$ at $A$ gives $g_2$, each fired with
+    the same wavelet, and
+    $g_1[n] = -\tfrac14\big(g_2[n-1] + 2g_2[n] + g_2[n+1]\big)$ for
+    $n \le n_t - 2$, $g_2[-1] = 0$; the same along $x$. The minus is
+    the continuum's: the divergence of $p_1\mathbf v_2 - p_2\mathbf v_1$
+    integrates to zero over the whole space, so
+    $\mathbf f_1\cdot\mathbf v_2 + p_1 q_2 = \mathbf f_2\cdot\mathbf v_1
+    + p_2 q_1$ at the sources. The three-sample mean is the two time means of
+    sect. 3, the source's and the receiver's, which the force does not
+    carry. Gate: **$10^{-4}$** of the peak, W4's, in W4's heterogeneous
+    model at orders 4 and 8, both points between nodes; and under a
+    free surface with $B$ **on** it, $v_z$ read there and `fz` fired
+    there.
+  - *Reciprocity between two forces*: `fz` at $A$ read as $v_x$ at
+    $B$ against `fx` at $B$ read as $v_z$ at $A$, equal sample for
+    sample, to **$10^{-4}$**.
+  - *The components side by side.* `comp=p,vx,vz` is `comp=p`,
+    `comp=vx` and `comp=vz` on axis 3 in that order, bit for bit; one
+    component writes no axis 3; the header names them.
+  - *The card*: W9's agreement on the fixtures of the first two parts.
+
+  *Measured 2026-12-21 11:21 MST on the cpu (an arm64 mac, clang 21): in closed form 0.05
+  percent in the whole space and 0.09 percent under the free surface,
+  $v_z$ on it included; reciprocity across the two kinds and between
+  two forces $2\times10^{-6}$, with $B$ on the surface too. Without
+  the three-sample mean the same two gathers differ by
+  $2.4\times10^{-4}$ of the peak, past the gate: the gate measures
+  the mean. With `source=volume` and `comp=p`, the defaults, the
+  gathers are the bytes of the build before `free=` on the fixtures
+  of W1, W3, W4 and W9's twelve sources, as for W10.*
+
+  *Measured on the card 2026-12-24 00:08 MST on agirard-gpu, as for W10: W9 on W11's
+  fixtures $1.0\times10^{-6}$ (a volume source read as velocity),
+  $1.4\times10^{-6}$ (a force read as pressure), $2.0\times10^{-6}$
+  (the two kinds swapped) and $1.4\times10^{-6}$ (the same under the
+  free surface) of the peak, and the same bytes under `flush=n`. On
+  sect. 10's benchmark the defaults write the bytes of the build before
+  `free=` on both backends, the card in 0.75 s.*
+
 **W9**, the cpu/cuda agreement gate, is sect. 10's.
 
 ## 9. The adjoint, later
@@ -620,7 +726,16 @@ discrete evidence), so the adjoint field of a pressure residual is a
 forward run of this tool with the receivers as sources, each fired
 with its own time-reversed residual: the many-trace wavelet of sect. 2
 is there for that. The exact discrete adjoint, the layer included, is
-the transposed recursion above. The free surface keeps all of this
+the transposed recursion above. Forces and velocity receivers are the second pair (*added
+2026-12-21 11:13 MST*): one table per velocity grid, scattered with by a force and
+gathered with by a receiver, with the buoyancy as the separate
+diagonal factor. The two pairs meet in the reciprocity of W11: the
+scheme's operator from a volume source to the velocity is the
+transpose of the one from a force to the pressure, and in the
+transform of the time index the first carries the source's
+two-sample mean $(1+z)/2$ and the receiver's $(1+z^{-1})/2$, which
+the second does not: hence the three-sample mean $(z^{-1}+2+z)/4$
+of W11, and the minus sign of $D^- = -(D^+)^{\mathsf T}$. The free surface keeps all of this
 (sect. 5): the images make the scheme the whole-space one restricted
 to odd fields, and the folded weights of sect. 4 keep $R$ and $J$ a
 pair; W10 measures reciprocity under it to rounding. The images are
@@ -684,6 +799,13 @@ the movement of memory. The cpu backend is the reference.
   points of the loop where the cpu writes them. The kernels of the
   half steps and the layer are the same with `free=y`; only the rows
   the layer occupies differ.
+- **Forces and velocity receivers.** *Added 2026-12-21 11:13 MST.* A force is one more
+  kernel laid out by node, as the volume source's, on its velocity
+  grid. A velocity receiver's two half levels are two passes of one
+  sampling kernel: the first keeps each receiver's sum over its
+  stencil, in double, before the velocity half step, and the second
+  writes the mean of that and the new sum, in double, then rounds it
+  to single, as the cpu does.
 - **A card counts only when the build runs on it.** The probe asks
   the runtime for every kernel's image on device 0; a card of an
   architecture left out of `CUDA_ARCH` is named with the remedy, not
@@ -756,15 +878,19 @@ measure of ADR 0070's exit is for the 3-D kernels and an A100.
 | $\kappa_{\mathrm{PML}} = 1$, a quadratic profile, $\alpha$ from the wavelet's peak frequency | documentation: two parameters a user can reason about (`npml`, `pmlr`) and none to tune |
 | The free surface by the image of the pressure across a row of nodes | correct computation: the half-space scheme is then the whole-space one on odd fields, exact to the interior's order and reciprocal to rounding, which a vacuum above the surface is not |
 | `free=n` by default | reproducibility: every call written before `free=` existed writes the same bytes |
+| A velocity sample is the mean of the two half levels around its time | documentation: every component is on the time axis the output states, and $p$ and $v_z$ of one file sum sample by sample, which a record half a step off would silently break |
+| A force enters with its own sample $n$, unaveraged | correct computation: the velocity step is centred on $t_n$; the price is that reciprocity with a volume source carries a stated three-sample mean, which W11 holds to rounding |
+| `comp=` a list and `source=volume\|fx\|fz` | interoperability: the elastic tool's names for the same things (`fx`, `fz`, `vx`, `vz`, the `Component` axis, the header key), and one call for a dual-sensor record |
 | Sources and receivers near the surface by the folded stencil, not one moved down | correct computation: the fold is the method of images on the stencil, of the scheme's order, and keeps sampling the transpose of injection |
 | A point on the surface is a stderr line, not a refusal | the standing preference for a line over a refusal: the zeros it gives are the right answer |
 | The stability bound under a free surface on the model mirrored about it | correct computation: it is then a bound, by the restriction of sect. 6, and it costs nothing in a homogeneous medium |
 
 ## 12. What v1 does not do
 
-Velocity receivers and force sources; wavefield snapshots; 3-D
-(item 4); topography (item 5); attenuation; a free surface anywhere
-but the model's top. The elastic tool with its free surface is item
+Wavefield snapshots; 3-D (item 4); topography (item 5);
+attenuation; a free surface anywhere but the model's top. (*Velocity
+receivers and force sources were on this list until 2026-12-21 11:13 MST: sect. 3
+and 4.*) The elastic tool with its free surface is item
 3 and has its own spec. (*A free surface for the acoustic tool was
 on this list until 2026-12-21 10:59 MST: sect. 5.*)
 

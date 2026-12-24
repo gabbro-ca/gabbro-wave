@@ -56,6 +56,13 @@ static const gb_param params_acoustic2d[] = {
     { "recs",   "string", "none",
       "the receiver coordinates, a table of x then z in metres; "
       "must be given", NULL, "in" },
+    { "source", "enum",   "volume",
+      "what each source is: volume, a volume injection rate q(t) in "
+      "m^2/s; fx or fz, a line force F(t) in N/m along x or z "
+      "(down)", "volume,fx,fz", NULL },
+    { "comp",   "string", "p",
+      "what the receivers record: p, vx, vz, or a comma list of "
+      "them, each at most once, written on axis 3 in that order", NULL, NULL },
     { "order",  "int",    "4",
       "the order of the spatial differences, even, from 2 to 16", NULL, NULL },
     { "npml",   "int",    "20",
@@ -97,9 +104,17 @@ static const char desc_acoustic2d[] =
     "The wavelet is the source's volume injection rate q(t) in m^2/s, and\n"
     "the pressure solves (1/kappa) p_tt - div((1/rho) grad p) = q_t at the\n"
     "source, kappa = rho c^2; without den= the density is 1 and this is the\n"
-    "constant-density wave equation. One wavelet trace is fired at every\n"
+    "constant-density wave equation. source=fx or fz makes each source a\n"
+    "line force per unit length along x or z (down) instead, in N/m, the\n"
+    "wavelet then being the force F(t). One wavelet trace is fired at every\n"
     "source; a wavelet of one trace per source fires each its own. The\n"
     "fields start at rest.\n"
+    "\n"
+    "comp= names what the receivers record: p (the default), vx, vz, or a\n"
+    "comma list of them, written on axis 3 in its order (the header key\n"
+    "acoustic2d_comp names them). A velocity sample is the mean of the two\n"
+    "half steps around its time, so every component is on the output's\n"
+    "time axis and a p and a vz trace of one file sum sample by sample.\n"
     "\n"
     "The model has depth on axis 1 (down) and x on axis 2, in metres;\n"
     "vel= is in m/s and den= in kg/m^3. Coordinates are tables, n1 = 2 (x\n"
@@ -128,7 +143,8 @@ static const char desc_acoustic2d[] =
     "more), and a wavelet whose first sample is not near zero.\n"
     "\n"
     "Output: time on axis 1 (every jt=-th step, from the wavelet's o1),\n"
-    "receivers on axis 2, in the order of recs=. The models, six arrays on\n"
+    "receivers on axis 2, in the order of recs=, and the components on\n"
+    "axis 3 when comp= names more than one. The models, six arrays on\n"
     "the padded grid, the wavelet and the gather are held in memory, and\n"
     "the need is stated against mem= first. One call is one process on one\n"
     "core; many shots are many calls. Float data only.\n"
@@ -143,19 +159,16 @@ static const char desc_acoustic2d[] =
     "Denormal numbers (flush=): ahead of a wavefront the fields decay\n"
     "through values under 1.2e-38, on which an x86 processor is some\n"
     "hundred times slower. flush=y, the default, takes them as zero in the\n"
-    "cpu loop on x86, which runs a few times faster while a front crosses\n"
-    "the grid and moves the gather by rounding alone (some 1e-7 of its\n"
-    "largest value). flush=n keeps them: the cpu gather is then the cuda\n"
-    "gather bit for bit. Other processors and the card pay no such cost,\n"
-    "and flush= changes nothing there.\n"
+    "cpu loop on x86, a few times faster, moving the gather by rounding\n"
+    "alone. flush=n keeps them: the cpu gather is then the cuda gather bit\n"
+    "for bit. Elsewhere flush= changes nothing.\n"
     "\n"
-    "Progress: an updating stderr line on a terminal (steps done, time\n"
-    "elapsed and left) and the total runtime, lines under verbose=y,\n"
-    "nothing when stderr is redirected. verbose=y also prints the setup:\n"
-    "the padded grid, the stability limit, and the two frequencies read\n"
-    "from the wavelet's spectrum.\n";
+    "Progress: an updating stderr line on a terminal and the total\n"
+    "runtime, lines under verbose=y, nothing when stderr is redirected.\n"
+    "verbose=y also prints the setup: the padded grid, the stability\n"
+    "limit, and the wavelet's two frequencies.\n";
 static const char *const usage_acoustic2d[] = {
-    "" GB_CLI_PREFIX "acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
+    "" GB_CLI_PREFIX "acoustic2d vel=vel.rsf recs=recs.rsf sx=... sz=... [den=den.rsf] [source=volume] [comp=p] [order=4] [npml=20] [pmlr=1e-6] [free=n] [jt=1] [flush=y] [mem=...] [device=auto] wav.rsf out.rsf",
     "" GB_CLI_PREFIX "wavelet n1=2001 d1=0.0005 freq=15 t0=0.1 | " GB_CLI_PREFIX "acoustic2d vel=vel.rsf srcs=srcs.rsf recs=recs.rsf > gather.rsf",
 };
 static const gb_input inputs_acoustic2d[] = {
