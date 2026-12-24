@@ -227,8 +227,10 @@ static const gb_param params_elastic2d[] = {
     { "source", "enum",   "fz",
       "the source: a force along z, down (fz), a force along x "
       "(fx), or an explosion, the wavelet then its moment rate", "fz,fx,explosion", NULL },
-    { "comp",   "enum",   "vz",
-      "the component written: vz, vx, or both, vx then vz on axis 3", "vz,vx,both", NULL },
+    { "comp",   "string", "vz",
+      "what the receivers record: vx, vz, p, sxx, szz, sxz, or a "
+      "comma list of them, each at most once, on axis 3 in that "
+      "order; both is vx,vz", NULL, NULL },
     { "free",   "bool",   "y",
       "the top of the model is a free surface; n puts the absorbing "
       "layer there too", NULL, NULL },
@@ -303,10 +305,18 @@ static const char desc_elastic2d[] =
     "the run goes on: a grid too coarse for the wavelet at the slowest S\n"
     "velocity, and a wavelet whose first sample is not near zero.\n"
     "\n"
+    "comp= names what the receivers record: vx, vz, p, sxx, szz, sxz, or\n"
+    "a comma list of them, both being vx,vz. The stresses are in Pa,\n"
+    "tension positive, and p = -(sxx + szz)/2, the fluid's pressure when\n"
+    "vs is small; a stress sample is the mean of its two half steps, so\n"
+    "every component is on the output's time axis. Under a free surface\n"
+    "p, sxx and szz are read from the first row under it down, and a\n"
+    "point above that row is refused.\n"
+    "\n"
     "Output: time on axis 1 (every jt=-th step, from the wavelet's o1),\n"
-    "receivers on axis 2 in the order of recs=, and with comp=both the\n"
-    "components on axis 3, vx then vz; elastic2d_comp= in the header names\n"
-    "them. The models, ten arrays on the padded grid, the wavelet and the\n"
+    "receivers on axis 2 in the order of recs=, and the components on\n"
+    "axis 3 in comp='s order when there are several; elastic2d_comp= in\n"
+    "the header names them. The models, ten arrays on the padded grid, the wavelet and the\n"
     "gather are held in memory, and the need is stated against mem= first.\n"
     "One call is one process on one core. Float data only. flush= is\n"
     "" GB_CLI_PREFIX "acoustic2d's.\n"

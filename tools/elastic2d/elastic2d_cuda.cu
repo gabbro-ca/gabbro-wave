@@ -398,19 +398,34 @@ __global__ void el_inject_v_kernel(float *__restrict__ v, const float *__restric
     v[a] = s;
 }
 
-/* sample io of every receiver of one component: R v */
-__global__ void el_sample_kernel(const float *__restrict__ v,
+/* sample io of every receiver of one component, as elastic2d_cpu.c
+ * sums it in double: R f, or for p (f2 not NULL) -1/2 (R f + R f2).
+ * pass 0 writes it (a velocity); for a stress or p pass 1 keeps the
+ * level before t_n in prev and pass 2 writes the mean of that and the
+ * level after it */
+__global__ void el_sample_kernel(const float *__restrict__ f,
+                                 const float *__restrict__ f2,
                                  const long long *__restrict__ idx,
                                  const float *__restrict__ w, float *__restrict__ out,
-                                 int nrec, int per, int nto, int io)
+                                 double *__restrict__ prev, int nrec, int per, int nto,
+                                 int io, int pass)
 {
     int    i = blockIdx.x * blockDim.x + threadIdx.x;
-    double sum = 0.0;
+    double sum = 0.0, v;
 
     if (i >= nrec) return;
     for (int k = 0; k < per; k++)
-        sum += (double)w[(long long)i * per + k] * (double)v[idx[(long long)i * per + k]];
-    out[(long long)i * nto + io] = (float)sum;
+        sum += (double)w[(long long)i * per + k] * (double)f[idx[(long long)i * per + k]];
+    v = sum;
+    if (f2 != NULL) {
+        double sum2 = 0.0;
+
+        for (int k = 0; k < per; k++)
+            sum2 += (double)w[(long long)i * per + k] * (double)f2[idx[(long long)i * per + k]];
+        v = -0.5 * (sum + sum2);
+    }
+    if (pass == 1) prev[i] = v;
+    else out[(long long)i * nto + io] = (float)(pass == 2 ? 0.5 * (prev[i] + v) : v);
 }
 
 /* a card counts only when this build holds an image of every kernel
@@ -470,9 +485,10 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
     const size_t    nzl  = (size_t)nlz * (size_t)p->nx + 1;
     const long long ngrd = (long long)p->nx * p->nz;
     const size_t    nwav = (size_t)p->nwtr * (size_t)p->nt;
-    const size_t    one  = (size_t)p->rvx.npt * (size_t)p->nto;
+    const size_t    one  = (size_t)p->nrec * (size_t)p->nto;
     const size_t    nout = (size_t)p->ncomp * one;
-    const size_t    nrec = (size_t)p->rvx.npt * (size_t)p->rvx.per;
+    const int       per  = 4 * p->hw * p->hw;
+    const size_t    nrec = (size_t)p->nrec * (size_t)per;
     const int       expl = p->source == ELASTIC2D_EXPLOSION;
     float          *d_vx = NULL, *d_vz = NULL, *d_sxx = NULL, *d_szz = NULL, *d_sxz = NULL;
     float          *d_bx = NULL, *d_bz = NULL, *d_pdt = NULL, *d_ldt = NULL, *d_mdt = NULL;
@@ -481,16 +497,19 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
     float          *d_zsxz = NULL, *d_zszz = NULL, *d_zvz = NULL, *d_zvx = NULL;
     float          *d_xbn = NULL, *d_xan = NULL, *d_xbh = NULL, *d_xah = NULL;
     float          *d_zbn = NULL, *d_zan = NULL, *d_zbh = NULL, *d_zah = NULL;
-    float          *d_wav = NULL, *d_out = NULL, *d_rwx = NULL, *d_rwz = NULL, *d_ew = NULL;
-    long long      *d_rix = NULL, *d_riz = NULL, *d_node = NULL;
+    float          *d_wav = NULL, *d_out = NULL, *d_ew = NULL;
+    float          *d_tw[ELASTIC2D_NCOMP_MAX] = { NULL, NULL, NULL, NULL, NULL, NULL };
+    long long      *d_tidx[ELASTIC2D_NCOMP_MAX] = { NULL, NULL, NULL, NULL, NULL, NULL };
+    const float    *d_f1[ELASTIC2D_NCOMP_MAX], *d_f2[ELASTIC2D_NCOMP_MAX];
+    double         *d_prev = NULL;
+    long long      *d_node = NULL;
     int            *d_ptr = NULL, *d_esrc = NULL;
     int64_t        *node = NULL;
     int            *ptr = NULL, *esrc = NULL;
     float          *ew = NULL;
-    float          *d_ovx, *d_ovz;
     size_t          free_b = 0, total_b = 0, need;
     eshape          g;
-    int             nnode, ne = p->src.npt * p->src.per, n, m, r, rc = 0;
+    int             nnode, ne = p->src.npt * p->src.per, n, m, r, c, rc = 0;
 
     memset(&g, 0, sizeof g);
     g.nx = p->nx; g.nz = p->nz; g.hw = p->hw; g.npml = p->npml; g.ptop = p->ptop;
@@ -518,7 +537,8 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
     /* the card's memory against the run's, before anything is asked
      * of it: ten fields, the layer, the tables, the wavelet, the gather */
     need = nfld * 4 * 10 + (nxl + nzl) * 4 * 4 + ((size_t)p->nx + (size_t)p->nz) * 4 * 4 +
-           (size_t)p->nx * 4 + nwav * 4 + nout * 4 + nrec * 24 + (size_t)ne * 20 + 64;
+           (size_t)p->nx * 4 + nwav * 4 + nout * 4 + nrec * 12 * (size_t)p->ncomp +
+           (size_t)p->ncomp * (size_t)p->nrec * 8 + (size_t)ne * 20 + 64;
     CK(cudaMemGetInfo(&free_b, &total_b));
     if (need > free_b) {
         snprintf(msg, msgn, "the run needs %.3g GB on the card and %.3g GB "
@@ -556,31 +576,39 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
     PUSH(d_zbn, p->zbn, (size_t)p->nz, float);  PUSH(d_zan, p->zan, (size_t)p->nz, float);
     PUSH(d_zbh, p->zbh, (size_t)p->nz, float);  PUSH(d_zah, p->zah, (size_t)p->nz, float);
     PUSH(d_wav, p->wav,     nwav, float);
-    PUSH(d_rix, p->rvx.idx, nrec, int64_t);
-    PUSH(d_rwx, p->rvx.w,   nrec, float);
-    PUSH(d_riz, p->rvz.idx, nrec, int64_t);
-    PUSH(d_rwz, p->rvz.w,   nrec, float);
+    /* each component's table and the fields it reads (spec sect. 5);
+     * out is [ncomp][nrec][nto], in comp='s order, as the cpu writes it */
+    for (c = 0; c < p->ncomp; c++) {
+        const int           k  = p->comp[c];
+        const wave_stencil *st = k == ELASTIC2D_VX ? &p->rvx : k == ELASTIC2D_VZ ? &p->rvz :
+                                 k == ELASTIC2D_SXZ ? &p->rsh : &p->rnd;
+
+        PUSH(d_tidx[c], st->idx, nrec, int64_t);
+        PUSH(d_tw[c],   st->w,   nrec, float);
+        d_f1[c] = k == ELASTIC2D_VX ? d_vx : k == ELASTIC2D_VZ ? d_vz :
+                  k == ELASTIC2D_SZZ ? d_szz : k == ELASTIC2D_SXZ ? d_sxz : d_sxx;
+        d_f2[c] = k == ELASTIC2D_P ? d_szz : NULL;
+    }
+    if (p->anys) ALLOC(d_prev, (size_t)p->ncomp * (size_t)p->nrec, double);
     PUSH(d_node, node, (size_t)nnode,     int64_t);
     PUSH(d_ptr,  ptr,  (size_t)nnode + 1, int);
     PUSH(d_esrc, esrc, (size_t)ne,        int);
     PUSH(d_ew,   ew,   (size_t)ne,        float);
 
-    /* out is [ncomp][nrec][nto], vx before vz, as the cpu writes it */
-    d_ovx = p->comp == ELASTIC2D_VZ ? NULL : d_out;
-    d_ovz = p->comp == ELASTIC2D_VX ? NULL
-          : (p->comp == ELASTIC2D_BOTH ? d_out + one : d_out);
-
     wavefd_progress("elastic2d", p->progress, 0, p->nt - 1);
     for (n = 0; n < p->nt; n++) {
-        if (n % p->jt == 0) {
-            if (d_ovx != NULL)
-                el_sample_kernel<<<blocks(p->rvx.npt), THREADS>>>(
-                    d_vx, d_rix, d_rwx, d_ovx, p->rvx.npt, p->rvx.per, p->nto, n / p->jt);
-            if (d_ovz != NULL)
-                el_sample_kernel<<<blocks(p->rvz.npt), THREADS>>>(
-                    d_vz, d_riz, d_rwz, d_ovz, p->rvz.npt, p->rvz.per, p->nto, n / p->jt);
+        const int keep = n % p->jt == 0, io = n / p->jt;
+
+        /* the velocities at t_n; a stress's level before t_n */
+        for (c = 0; keep && c < p->ncomp; c++) {
+            const int vel = p->comp[c] == ELASTIC2D_VX || p->comp[c] == ELASTIC2D_VZ;
+
+            el_sample_kernel<<<blocks(p->nrec), THREADS>>>(
+                d_f1[c], d_f2[c], d_tidx[c], d_tw[c], d_out + (size_t)c * one,
+                vel ? NULL : d_prev + (size_t)c * (size_t)p->nrec, p->nrec, per,
+                p->nto, io, vel ? 0 : 1);
         }
-        if (n == p->nt - 1) break;
+        if (n == p->nt - 1 && !p->anys) break;
         el_step_s_kernel<<<blocks(ngrd), THREADS>>>(
             d_vx, d_vz, d_sxx, d_szz, d_sxz, d_pdt, d_ldt, d_mdt, d_fs, g);
         if (nlx > 0) {
@@ -597,6 +625,14 @@ extern "C" int elastic2d_cuda_run(const elastic2d_plan *p, float *out,
                 p->nt, n, p->area_inv, (float)p->dt);
         if (p->free)
             el_surface_kernel<<<blocks(p->nx), THREADS>>>(d_szz, d_sxz, g);
+        /* a stress's level after t_n, and the mean of the two */
+        for (c = 0; keep && p->anys && c < p->ncomp; c++) {
+            if (p->comp[c] == ELASTIC2D_VX || p->comp[c] == ELASTIC2D_VZ) continue;
+            el_sample_kernel<<<blocks(p->nrec), THREADS>>>(
+                d_f1[c], d_f2[c], d_tidx[c], d_tw[c], d_out + (size_t)c * one,
+                d_prev + (size_t)c * (size_t)p->nrec, p->nrec, per, p->nto, io, 2);
+        }
+        if (n == p->nt - 1) break;
         el_step_v_kernel<<<blocks(ngrd), THREADS>>>(
             d_sxx, d_szz, d_sxz, d_vx, d_vz, d_bx, d_bz, g);
         if (nlx > 0) {
@@ -632,8 +668,8 @@ done:
     cudaFree(d_zsxz); cudaFree(d_zszz); cudaFree(d_zvz);  cudaFree(d_zvx);
     cudaFree(d_xbn);  cudaFree(d_xan);  cudaFree(d_xbh);  cudaFree(d_xah);
     cudaFree(d_zbn);  cudaFree(d_zan);  cudaFree(d_zbh);  cudaFree(d_zah);
-    cudaFree(d_wav);  cudaFree(d_out);  cudaFree(d_rix);  cudaFree(d_rwx);
-    cudaFree(d_riz);  cudaFree(d_rwz);
+    cudaFree(d_wav);  cudaFree(d_out);  cudaFree(d_prev);
+    for (c = 0; c < ELASTIC2D_NCOMP_MAX; c++) { cudaFree(d_tidx[c]); cudaFree(d_tw[c]); }
     cudaFree(d_node); cudaFree(d_ptr);  cudaFree(d_esrc); cudaFree(d_ew);
     free(node);
     free(ptr);

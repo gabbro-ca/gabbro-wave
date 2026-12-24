@@ -32,7 +32,9 @@ extern "C" {
 #endif
 
 enum { ELASTIC2D_FZ = 0, ELASTIC2D_FX = 1, ELASTIC2D_EXPLOSION = 2 }; /* source= */
-enum { ELASTIC2D_VZ = 0, ELASTIC2D_VX = 1, ELASTIC2D_BOTH = 2 }; /* comp= */
+/* comp=: what the receivers read, in the order comp= names them */
+enum { ELASTIC2D_VX = 0, ELASTIC2D_VZ = 1, ELASTIC2D_P = 2, ELASTIC2D_SXX = 3,
+       ELASTIC2D_SZZ = 4, ELASTIC2D_SXZ = 5, ELASTIC2D_NCOMP_MAX = 6 };
 
 /* what a run is asked for, as the command line gives it */
 typedef struct {
@@ -46,7 +48,8 @@ typedef struct {
     double        fpeak;    /* [Hz] the wavelet's peak frequency */
     int           free;     /* the top is a free surface */
     int           source;   /* ELASTIC2D_FZ, _FX or _EXPLOSION */
-    int           comp;     /* ELASTIC2D_VZ, _VX or _BOTH */
+    int           ncomp;    /* the components written, in comp='s order */
+    int           comp[ELASTIC2D_NCOMP_MAX];
     int           nt;       /* steps: the wavelet's samples */
     double        dt;       /* [s] the wavelet's step */
     int           jt;       /* every jt-th sample is written */
@@ -70,7 +73,10 @@ typedef struct {
     int          npml;
     int          ptop;          /* cells of layer above the model: 0 with a free surface */
     int          free;
-    int          source, comp, ncomp;
+    int          source, ncomp;
+    int          comp[ELASTIC2D_NCOMP_MAX];
+    int          anys;          /* a component is p or a stress */
+    int          nrec;          /* receivers, the same for every component */
     int          nt, jt, nto;
     int          nwtr;
     double       dt;
@@ -92,6 +98,10 @@ typedef struct {
     wave_stencil src;           /* injection, on the grid of the force's component,
                                  * or on the nodes for an explosion */
     wave_stencil rvx, rvz;      /* sampling, on the grids of vx and of vz */
+    wave_stencil rnd, rsh;      /* sampling of p, sxx and szz on the nodes (the
+                                 * explosion's table under a free surface), and
+                                 * of sxz on the shear points; each built only
+                                 * when comp= names it */
     float        area_inv;      /* 1 / (dx dz) */
     const float *wav;           /* [nwtr][nt], borrowed */
     int          progress;
@@ -121,7 +131,7 @@ int  elastic2d_plan_make(elastic2d_plan *p, const elastic2d_job *j,
                          char *msg, size_t msgn);
 void elastic2d_plan_free(elastic2d_plan *p);
 
-/* the whole run on the cpu: out is [ncomp][nrec][nto], vx before vz.
+/* the whole run on the cpu: out is [ncomp][nrec][nto], in comp='s order.
  * 0 on success, else msg says why */
 int elastic2d_cpu_run(const elastic2d_plan *p, float *out, char *msg,
                       size_t msgn);

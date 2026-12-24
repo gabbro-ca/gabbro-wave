@@ -72,10 +72,18 @@ first row of the grid under a free surface. Warned of, on stderr, and
 the run goes on: a grid too coarse for the wavelet at the slowest S
 velocity, and a wavelet whose first sample is not near zero.
 
+comp= names what the receivers record: vx, vz, p, sxx, szz, sxz, or
+a comma list of them, both being vx,vz. The stresses are in Pa,
+tension positive, and p = -(sxx + szz)/2, the fluid's pressure when
+vs is small; a stress sample is the mean of its two half steps, so
+every component is on the output's time axis. Under a free surface
+p, sxx and szz are read from the first row under it down, and a
+point above that row is refused.
+
 Output: time on axis 1 (every jt=-th step, from the wavelet's o1),
-receivers on axis 2 in the order of recs=, and with comp=both the
-components on axis 3, vx then vz; elastic2d_comp= in the header names
-them. The models, ten arrays on the padded grid, the wavelet and the
+receivers on axis 2 in the order of recs=, and the components on
+axis 3 in comp='s order when there are several; elastic2d_comp= in
+the header names them. The models, ten arrays on the padded grid, the wavelet and the
 gather are held in memory, and the need is stated against mem= first.
 One call is one process on one core. Float data only. flush= is
 {gb}acoustic2d's.
@@ -233,10 +241,9 @@ doc  = "the source: a force along z, down (fz), a force along x (fx), or an expl
 
 [[param]]
 name = "comp"
-type = "enum"
-choices = ["vz", "vx", "both"]
+type = "string"
 default = "vz"
-doc  = "the component written: vz, vx, or both, vx then vz on axis 3"
+doc  = "what the receivers record: vx, vz, p, sxx, szz, sxz, or a comma list of them, each at most once, on axis 3 in that order; both is vx,vz"
 
 [[param]]
 name = "free"

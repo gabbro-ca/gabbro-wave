@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E9.
+# the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E10.
 #
 # Written by Aaron Girard, Center for Wave Phenomena,
 # Colorado School of Mines, December 2026.
@@ -10,7 +10,7 @@
 # SPDX-FileCopyrightText: 2026 The gabbro authors
 # Provenance: original work.
 '''
-the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E9.
+the elastic2d gates: docs/specs/elastic2d-v1.md sect. 8, E1 to E10.
 
 E1 is Lamb's problem: a vertical line force on the free surface of a
 half-space, both components at surface receivers, against the exact
@@ -25,7 +25,9 @@ the free surface; E5 the stability limit; E6 the linearity and time
 invariance of the loop; E7 the refusals. E8 is the explosion: in a
 whole space against the closed form, and buried under the free surface
 against garvin's (1956) solution, itself held to the discrete
-wavenumber sum. E9 is the cpu/gpu agreement gate, run when the build
+wavenumber sum. E10 holds the pressure and stress receivers to an
+explosion's closed form in a whole space and to reciprocity with a
+force. E9 is the cpu/gpu agreement gate, run when the build
 carries the cuda backend and a card is visible, and skipped out loud
 otherwise with the tool's own reason (--require-cuda makes the skip a
 failure). every reference is computed here in numpy; the wavelets are
@@ -61,6 +63,7 @@ TOL_E6  = 1e-4              # linearity, of the gather's peak
 TOL_E8  = 2e-2              # garvin's problem at 36 points per shortest S wavelength, of the peak
 TOL_E8W = 2e-3              # an explosion in a whole space, of the peak
 TOL_E9  = 1e-4              # cuda against cpu, of the gather's peak (spec sect. 12)
+TOL_E10P = 1e-6             # p against -(sxx + szz) / 2 of the same run, of its peak
 
 
 def check(name, ok, detail=''):
@@ -828,7 +831,9 @@ def test_e7(h):
         ('a source it does not know', ok + ['source=fy'],                                        'source=fy is not one of fz, fx, or explosion'),
         ('an explosion on the free surface', ok + ['source=explosion'],                          'source 1, an explosion at z=0, is above the first row of the grid under the free surface, z=10'),
         ('an explosion above the first row', [wav, f'vp={vp}', f'vs={vs}', f'recs={recs}', 'sx=200', 'sz=9', 'source=explosion'], 'source 1, an explosion at z=9, is above the first row'),
-        ('a component it does not know', ok + ['comp=p'],                                        'comp=p is not one of vz, vx, or both'),
+        ('a component it does not know', ok + ['comp=vz,q'],                                     'comp=vz,q must be both, or a comma list of vx, vz, p, sxx, szz and sxz'),
+        ('a component twice',     ok + ['comp=p,vz,p'],                                          'comp=p,vz,p names p twice'),
+        ('p above the first row under the surface', ok + ['comp=p'],                             'receiver 1 at z=0 reads p, sxx or szz and is above the first row of the grid under the free surface, z=10'),
         ('vs at vp',              [wav, f'vp={vp}', f'vs={vp}', f'recs={recs}', 'sx=200', 'sz=0'], 'vs= is not below vp= at sample 1 of axis 1 and 1 of axis 2'),
         ('a fluid',               [wav, f'vp={vp}', f'vs={h.model(zero, dx, dx)}', f'recs={recs}', 'sx=200', 'sz=0'], 'vs= holds a value that is not positive and finite, at sample 6 of axis 1 and 6 of axis 2'),
         ('vs on another grid',    [wav, f'vp={vp}', f'vs={h.model(np.full((41, 31), be), dx, 5.0)}', f'recs={recs}', 'sx=200', 'sz=0'], 'vs= must have the shape and the sampling of vp='),
@@ -927,6 +932,146 @@ def test_e8(h):
          f'points per shortest S wavelength, the worst of vx and vz at 200 to 400 m: ' +
          ', '.join(f'{worst[(1.0, d)]:.4f} at {d:g} m deep' for d in (1.0, 1.5, 3.0, 100.0)) +
          f' (gate {TOL_E8:g}); order {rate:.2f} in the spacing')
+
+
+## ---- E10: pressure and stress receivers ------------------------------------------
+
+def moment(t, freq, t0):
+    '''the moment whose rate is the ricker: (t - t0) exp(-(pi f (t - t0))^2).'''
+    return (t - t0) * np.exp(-(np.pi * freq * (t - t0)) ** 2)
+
+
+def gm_derivs(t, r, alpha, freq, t0, nq=1200):
+    '''d/dr and d2/dr2 of [G * M](r, t), G the acoustic gates' 2-D
+    green's function with its 1 / 2 pi, M the moment. with t = r /
+    alpha + y^2 + (the moment's time) the root goes,
+
+        [G * M] = (1 / 2 pi) int_0^Y 2 M(t - r/alpha - y^2) / sqrt(y^2 + 2 r/alpha) dy,
+
+    and the derivatives in r are taken under the integral; the end
+    point's terms carry the moment's start, which is nil.'''
+    x, w = np.polynomial.legendre.leggauss(nq)
+    tau  = np.maximum(t - r / alpha, 0.0)
+    ymax = np.sqrt(tau)[:, None]
+    y    = 0.5 * ymax * (x[None, :] + 1.0)
+    s    = tau[:, None] - y * y
+    d    = y * y + 2.0 * r / alpha
+    m0, m1, m2 = moment(s, freq, t0), ricker(s, freq, t0), ricker_d1(s, freq, t0)
+    f1 = 2.0 * (-m1 / np.sqrt(d) - m0 / d ** 1.5) / alpha
+    f2 = 2.0 * (m2 / np.sqrt(d) + 2.0 * m1 / d ** 1.5 + 3.0 * m0 / d ** 2.5) / alpha ** 2
+    scale = 0.5 * ymax[:, 0] / (2.0 * np.pi)
+    return scale * (f1 * w[None, :]).sum(axis=1), scale * (f2 * w[None, :]).sum(axis=1)
+
+
+def explosion_stress(t, dx, dz, alpha, beta, rho, freq, t0):
+    '''p, sxx, szz and sxz at (dx, dz) from a line explosion in a
+    whole space, its moment rate a ricker (spec sect. 8, E10): the
+    potential phi = -[G * M] / (rho alpha^2), the strains its second
+    derivatives, hooke's law, and p = -(sxx + szz) / 2.'''
+    r        = np.hypot(dx, dz)
+    g1, g2   = gm_derivs(t, r, alpha, freq, t0)
+    pr, prr  = -g1 / (rho * alpha ** 2), -g2 / (rho * alpha ** 2)
+    pxx      = prr * dx * dx / r ** 2 + pr * dz * dz / r ** 3
+    pzz      = prr * dz * dz / r ** 2 + pr * dx * dx / r ** 3
+    pxz      = (prr - pr / r) * dx * dz / r ** 2
+    mu       = rho * beta ** 2
+    lam      = rho * alpha ** 2 - 2.0 * mu
+    sxx      = (lam + 2.0 * mu) * pxx + lam * pzz
+    szz      = lam * pxx + (lam + 2.0 * mu) * pzz
+    return -0.5 * (sxx + szz), sxx, szz, 2.0 * mu * pxz
+
+
+def three_mean(g):
+    '''(g[n-1] + 2 g[n] + g[n+1]) / 4 for n up to the last but one,
+    g[-1] = 0: the two time means of spec sect. 3 and 4 (E10).'''
+    before = np.concatenate([np.zeros(g.shape[:-1] + (1,)), g[..., :-2]], axis=-1)
+    return 0.25 * (before + 2.0 * g[..., :-1] + g[..., 1:])
+
+
+def e10_whole_fixture(h, comp):
+    '''E8's whole space, an explosion between nodes, oblique receivers.'''
+    al, be, rh = HALF
+    nx = nz = 301
+    src  = (300.7, 299.1)
+    recs = [(450.3, 380.0), (231.1, 420.7), (391.1, 205.5)]
+    args = [h.wavelet(1201, 5e-4, 10.0, 0.15),
+            f'vp={h.model(np.full((nx, nz), al), 2.0, 2.0)}',
+            f'vs={h.model(np.full((nx, nz), be), 2.0, 2.0)}',
+            f'den={h.model(np.full((nx, nz), rh), 2.0, 2.0)}',
+            f'recs={h.table(recs)}', f'sx={src[0]}', f'sz={src[1]}',
+            'source=explosion', 'free=n', f'comp={comp}']
+    return args, src, recs
+
+
+def e10_mixed_fixture(h, order, free):
+    '''E4's heterogeneous model; a in the background's homogeneous
+    patch, b in the deep layer, or on the surface under a free one.'''
+    vp, vs, rho = hetero_model(141, 101, 5.0)
+    a  = (153.7, 121.2)
+    b  = (521.9, 0.0) if free else (521.9, 383.4)
+    lm = 1900.0 * (1800.0 ** 2 - 900.0 ** 2)
+    base = [h.wavelet(1601, 5e-4, 8.0, 0.19), f'vp={h.model(vp, 5.0, 5.0)}',
+            f'vs={h.model(vs, 5.0, 5.0)}', f'den={h.model(rho, 5.0, 5.0)}',
+            f'order={order}', f'free={"y" if free else "n"}']
+    return base, a, b, lm
+
+
+def test_e10(h):
+    al, be, rh = HALF
+    ## an explosion in a whole space read as p and the three stresses
+    args, src, recs = e10_whole_fixture(h, 'p,sxx,szz,sxz')
+    g, _  = h.gather(args)
+    t     = 5e-4 * np.arange(1201)
+    worst = 0.0
+    for i, (x, z) in enumerate(recs):
+        refs = explosion_stress(t, x - src[0], z - src[1], al, be, rh, 10.0, 0.15)
+        for k, name in enumerate(('p', 'sxx', 'szz', 'sxz')):
+            e = peak(g[k, i] - refs[k]) / peak(refs[k])
+            worst = max(worst, e)
+            check(f'E10 {name} of an explosion in a whole space at '
+                  f'({x - src[0]:.1f}, {z - src[1]:.1f}) m against the closed form',
+                  e < TOL_E8W, f'{e:.3e} of the peak, gate {TOL_E8W:g}')
+    note(f'E10: an explosion in a whole space read as p and the three stresses, '
+         f'{worst:.1e} of each trace\'s peak (gate {TOL_E8W:g})')
+
+    ## reciprocity between an explosion and a force
+    out = {}
+    for order, free in ((4, False), (8, False), (8, True)):
+        base, a, b, lm = e10_mixed_fixture(h, order, free)
+        tol   = TOL_E4F if free else TOL_E4
+        where = ', b on the free surface' if free else ''
+        for comp, force in (('vz', 'fz'), ('vx', 'fx')):
+            if free and comp == 'vx':
+                continue
+            g1, _ = h.gather(base + ['source=explosion', f'sx={a[0]}', f'sz={a[1]}',
+                                     f'recs={h.table([b])}', f'comp={comp}'])
+            g2, _ = h.gather(base + [f'source={force}', f'sx={b[0]}', f'sz={b[1]}',
+                                     f'recs={h.table([a])}', 'comp=p'])
+            e = peak(g2[..., :-1] + lm * three_mean(g1)) / peak(g2)
+            out[f'order {order}{where}, {comp}'] = e
+            check(f'E10 order={order}{where}: an explosion read as {comp} is a force {force} '
+                  f'read as p, by lambda + mu and the three-sample mean', e < tol,
+                  f'differ by {e:.3e} of the peak, gate {tol:g}')
+    note('E10: an explosion read as v against a force read as p: ' +
+         ', '.join(f'{k} {v:.1e}' for k, v in out.items()) +
+         f' of the peak (gates {TOL_E4:g} and {TOL_E4F:g})')
+
+    ## the components side by side
+    base, a, b, _ = e10_mixed_fixture(h, 6, True)
+    one  = base + ['source=explosion', f'sx={a[0]}', f'sz={a[1]}',
+                   f'recs={h.table([(521.9, 383.4), (333.3, 44.4)])}']
+    names = ('vx', 'vz', 'p', 'sxx', 'szz', 'sxz')
+    all6, _ = h.gather(one + ['comp=' + ','.join(names)])
+    each = [h.gather(one + [f'comp={k}'])[0] for k in names]
+    check('E10 the six components side by side are the six single runs, bit for bit',
+          all(np.array_equal(all6[k], each[k]) for k in range(6)))
+    both, _ = h.gather(one + ['comp=both'])
+    check('E10 both is vx,vz, bit for bit', np.array_equal(both, all6[:2]))
+    e = peak(all6[2] + 0.5 * (all6[3] + all6[4])) / peak(all6[2])
+    check('E10 p is -(sxx + szz) / 2 of the same run', e < TOL_E10P,
+          f'{e:.3e} of its peak, gate {TOL_E10P:g}')
+    note(f'E10: the six components side by side bit for bit; p against '
+         f'-(sxx + szz) / 2 {e:.1e} of its peak (gate {TOL_E10P:g})')
 
 
 ## ---- E9: the device story, and the cpu/gpu agreement gate ------------------
@@ -1063,6 +1208,18 @@ def test_e9(h):
     worst['many forces'] = agree(h, 'twelve forces sharing nodes, jt=3', many)
     worst['many explosions'] = agree(h, 'twelve explosions sharing nodes, jt=3',
                                      many + ['source=explosion'])
+    ## E10's fixtures: the stresses, and an explosion against a force
+    worst['E10 stresses'] = agree(h, "E10's explosion read as the stresses, jt=3",
+                                  e10_whole_fixture(h, 'vz,p,sxx,szz,sxz')[0] + ['jt=3'])
+    for free in (False, True):
+        base, a, b, _ = e10_mixed_fixture(h, 8, free)
+        worst[f'E10 mixed{" free" if free else ""}'] = max(
+            agree(h, f"E10's explosion read as vz{', free' if free else ''}",
+                  base + ['source=explosion', f'sx={a[0]}', f'sz={a[1]}',
+                          f'recs={h.table([b])}', 'comp=vz']),
+            agree(h, f"E10's force fz read as p{', free' if free else ''}",
+                  base + ['source=fz', f'sx={b[0]}', f'sz={b[1]}',
+                          f'recs={h.table([a])}', 'comp=p']))
     ## the card repeats itself to the bit
     g1, _ = h.gather(many + ['device=cuda'])
     g2, _ = h.gather(many + ['device=cuda'])
@@ -1073,7 +1230,7 @@ def test_e9(h):
 
 GATES = [('E3', test_e3), ('E1', test_e1), ('E2', test_e2), ('E4', test_e4),
          ('E5', test_e5), ('E6', test_e6), ('E7', test_e7), ('E8', test_e8),
-         ('E9', test_e9)]
+         ('E9', test_e9), ('E10', test_e10)]
 
 
 def main():
